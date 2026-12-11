@@ -57,6 +57,7 @@ fun PoetryRootScreen(viewModel: PoetryViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val currentTab by viewModel.currentTab.collectAsState()
     val activeReciteId by viewModel.activeRecitePoemId.collectAsState()
+    val reciteSession by viewModel.reciteSession.collectAsState()
     val speakingLine by viewModel.speakingLineIndex.collectAsState()
     val toast by viewModel.toast.collectAsState()
     val cloudEmail by viewModel.cloudEmail.collectAsState()
@@ -108,7 +109,8 @@ fun PoetryRootScreen(viewModel: PoetryViewModel) {
                 when (currentTab) {
                     AppTab.HOME -> HomeScreen(
                         uiState = uiState,
-                        onOpenRecite = viewModel::openRecite,
+                        onOpenRecite = { id -> viewModel.openRecite(id) },
+                        onReadPractice = viewModel::recordReadPractice,
                         onGoEditor = { viewModel.selectTab(AppTab.EDITOR) }
                     )
 
@@ -122,13 +124,18 @@ fun PoetryRootScreen(viewModel: PoetryViewModel) {
                         ReciteScreen(
                             poem = poem,
                             settings = uiState.settings,
+                            session = reciteSession,
                             speakingLineIndex = speakingLine,
                             onBackHome = { viewModel.selectTab(AppTab.HOME) },
                             onGoEditor = { viewModel.selectTab(AppTab.EDITOR) },
+                            onSetAssistMode = viewModel::setAssistMode,
+                            onToggleRevealChar = viewModel::toggleRevealChar,
+                            onToggleWeakLine = viewModel::toggleSessionWeakLine,
                             onSpeak = viewModel::speakPoem,
                             onStopSpeak = viewModel::stopSpeaking,
+                            onReadPractice = viewModel::recordReadPractice,
                             onFirstRecited = viewModel::markFirstRecited,
-                            onSubmitReview = viewModel::submitReview
+                            onSubmitReview = { id, rating -> viewModel.submitReview(id, rating) }
                         )
                     }
 
@@ -143,7 +150,7 @@ fun PoetryRootScreen(viewModel: PoetryViewModel) {
                         poems = uiState.poems,
                         logs = uiState.validLogs,
                         settings = uiState.settings,
-                        onOpenRecite = viewModel::openRecite,
+                        onOpenRecite = { id -> viewModel.openRecite(id) },
                         onUndoLast = viewModel::undoLastReview,
                         onTogglePause = viewModel::togglePause,
                         onDelete = viewModel::deletePoem

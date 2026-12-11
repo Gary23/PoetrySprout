@@ -1,4 +1,4 @@
-import { DEFAULT_ALGO_CONFIG, buildForecast, formatLocalYmd } from '../domain/ebbinghaus.js';
+import { DEFAULT_ALGO_CONFIG, buildForecast, formatLocalYmd } from '../domain/scheduler.js';
 
 export async function statsRoutes(app) {
   app.get('/api/v1/stats/overview', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -11,8 +11,8 @@ export async function statsRoutes(app) {
     const setting = await app.prisma.userSetting.findUnique({ where: { userId: request.user.sub } });
     const cfg = {
       dayCutoffHour: setting?.dayCutoffHour ?? DEFAULT_ALGO_CONFIG.dayCutoffHour,
-      spotCheckFirstDays: setting?.spotCheckFirstDays ?? DEFAULT_ALGO_CONFIG.spotCheckFirstDays,
-      spotCheckLaterDays: setting?.spotCheckLaterDays ?? DEFAULT_ALGO_CONFIG.spotCheckLaterDays,
+      targetRetention: setting?.targetRetention ?? DEFAULT_ALGO_CONFIG.targetRetention,
+      maxIntervalDays: setting?.maxIntervalDays ?? DEFAULT_ALGO_CONFIG.maxIntervalDays,
     };
 
     const now = new Date();
@@ -24,9 +24,12 @@ export async function statsRoutes(app) {
       }),
     ]);
 
-    const statusCounts = { LEARNING: 0, REVIEWING: 0, RELEARNING: 0, MASTERED: 0, PAUSED: 0 };
+    const statusCounts = { LEARNING: 0, ACTIVE: 0, GRADUATED: 0, PAUSED: 0 };
     for (const p of poems) {
-      statusCounts[p.status] = (statusCounts[p.status] || 0) + 1;
+      if (p.status === 'LEARNING') statusCounts.LEARNING += 1;
+      else if (p.status === 'ACTIVE') statusCounts.ACTIVE += 1;
+      else if (p.status === 'PAUSED') statusCounts.PAUSED += 1;
+      if (p.graduatedAt) statusCounts.GRADUATED += 1;
     }
 
     const heatmapMap = {};
@@ -46,24 +49,45 @@ export async function statsRoutes(app) {
       .sort((a, b) => b.totalLapses - a.totalLapses)
       .slice(0, 10);
 
+    const forecast7Days = buildForecast(poems, 7, now, cfg);
+    const avgNext3Days = Number(
+      (((forecast7Days[0]?.count ?? 0) + (forecast7Days[1]?.count ?? 0) + (forecast7Days[2]?.count ?? 0)) / 3).toFixed(1)
+    );
+
     return {
       profile,
       totalPoems: poems.length,
       statusCounts,
-      forecast7Days: buildForecast(poems, 7, now, cfg),
+      forecast7Days,
+      avgNext3Days,
       heatmap30Days: heatmap,
       leechPoems,
     };
   });
 
   // 更新家长算法与显示设置
-  app.patch('/api/v1/settings', { preHandler: [app.authenticate] }, async (request) => {
+  app.patch('/api/v1/settings', { preHandler: [app.authenticate] }, async (request, reply) => {
     const body = request.body || {};
     const data = {};
-    if (typeof body.dailyReviewCap === 'number') data.dailyReviewCap = Math.min(15, Math.max(3, Math.round(body.dailyReviewCap)));
-    if (typeof body.dayCutoffHour === 'number') data.dayCutoffHour = Math.min(6, Math.max(0, Math.round(body.dayCutoffHour)));
-    if (typeof body.spotCheckFirstDays === 'number') data.spotCheckFirstDays = Math.max(60, Math.round(body.spotCheckFirstDays));
-    if (typeof body.spotCheckLaterDays === 'number') data.spotCheckLaterDays = Math.max(90, Math.round(body.spotCheckLaterDays));
+    if (typeof body.dailyReviewCap === 'number') {
+      data.dailyReviewCap = Math.min(15, Math.max(3, Math.round(body.dailyReviewCap)));
+    }
+    if (typeof body.dayCutoffHour === 'number') {
+      data.dayCutoffHour = Math.min(6, Math.max(0, Math.round(body.dayCutoffHour)));
+    }
+    if (body.targetRetention !== undefined) {
+      const tr = Number(body.targetRetention);
+      if (tr !== 0.9 && tr !== 0.93) {
+        return reply.code(400).send({
+          error: 'INVALID_TARGET_RETENTION',
+          message: 'targetRetention 仅支持 0.90（轻松模式）或 0.93（稳固模式）',
+        });
+      }
+      data.targetRetention = tr;
+    }
+    if (typeof body.maxIntervalDays === 'number') {
+      data.maxIntervalDays = Math.min(365, Math.max(60, Math.round(body.maxIntervalDays)));
+    }
     if (typeof body.showPinyinByDefault === 'boolean') data.showPinyinByDefault = body.showPinyinByDefault;
     if (typeof body.parentLockEnabled === 'boolean') data.parentLockEnabled = body.parentLockEnabled;
     if (typeof body.ttsSpeed === 'number') data.ttsSpeed = Math.min(1.3, Math.max(0.5, body.ttsSpeed));
@@ -90,7 +114,7 @@ export async function statsRoutes(app) {
     });
     return {
       _app: 'poetry-sprout',
-      _version: 1,
+      _version: 2,
       exportedAt: new Date().toISOString(),
       settings: user?.settings ?? null,
       profiles: user?.profiles ?? [],

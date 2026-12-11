@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PoemEntity::class, ReviewLogEntity::class, AppSettingsEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(PoetryTypeConverters::class)
@@ -26,6 +26,165 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS poems_new (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        presetCode TEXT,
+                        title TEXT NOT NULL,
+                        dynasty TEXT,
+                        author TEXT,
+                        contentLines TEXT NOT NULL,
+                        pinyinLines TEXT NOT NULL,
+                        translation TEXT,
+                        tags TEXT NOT NULL,
+                        weakLineIndices TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        pausedPrevStatus TEXT,
+                        subPhase TEXT NOT NULL,
+                        difficulty REAL NOT NULL,
+                        stability REAL NOT NULL,
+                        recoveryTargetS REAL,
+                        startedAtMs INTEGER NOT NULL,
+                        firstRecitedAtMs INTEGER,
+                        lastReviewedAtMs INTEGER,
+                        nextDueAtMs INTEGER,
+                        graduatedAtMs INTEGER,
+                        learningReadDays INTEGER NOT NULL,
+                        learningReadCount INTEGER NOT NULL,
+                        learningPeekCount INTEGER NOT NULL,
+                        lastReadAtMs INTEGER,
+                        lapseStreak INTEGER NOT NULL,
+                        totalLapses INTEGER NOT NULL,
+                        isLeech INTEGER NOT NULL,
+                        version INTEGER NOT NULL,
+                        deletedAtMs INTEGER,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    INSERT INTO poems_new (
+                        id, presetCode, title, dynasty, author, contentLines, pinyinLines, translation,
+                        tags, weakLineIndices, status, pausedPrevStatus, subPhase, difficulty, stability,
+                        recoveryTargetS, startedAtMs, firstRecitedAtMs, lastReviewedAtMs, nextDueAtMs,
+                        graduatedAtMs, learningReadDays, learningReadCount, learningPeekCount, lastReadAtMs,
+                        lapseStreak, totalLapses, isLeech, version, deletedAtMs, updatedAtMs
+                    )
+                    SELECT
+                        id, presetCode, title, dynasty, author, contentLines, pinyinLines, translation,
+                        tags, weakLineIndices,
+                        CASE
+                            WHEN status = 'LEARNING' THEN 'LEARNING'
+                            WHEN status = 'PAUSED' THEN 'PAUSED'
+                            ELSE 'ACTIVE'
+                        END AS status,
+                        CASE
+                            WHEN pausedPrevStatus IN ('REVIEWING', 'RELEARNING', 'MASTERED') THEN 'ACTIVE'
+                            ELSE pausedPrevStatus
+                        END AS pausedPrevStatus,
+                        CASE
+                            WHEN status = 'LEARNING' OR (status = 'PAUSED' AND pausedPrevStatus = 'LEARNING') THEN 'NONE'
+                            WHEN (status = 'REVIEWING' OR (status = 'PAUSED' AND pausedPrevStatus = 'REVIEWING')) AND stage <= 1 THEN 'EARLY_1'
+                            WHEN (status = 'REVIEWING' OR (status = 'PAUSED' AND pausedPrevStatus = 'REVIEWING')) AND stage = 2 THEN 'EARLY_2'
+                            WHEN status = 'RELEARNING' OR (status = 'PAUSED' AND pausedPrevStatus = 'RELEARNING') THEN 'RECOVER'
+                            ELSE 'NORMAL'
+                        END AS subPhase,
+                        MIN(8.5, MAX(1.5, ROUND((5.0 - (easeFactor - 2.0) * 4.0) * 100.0) / 100.0)) AS difficulty,
+                        CASE
+                            WHEN status = 'LEARNING' OR (status = 'PAUSED' AND pausedPrevStatus = 'LEARNING') THEN 0.0
+                            WHEN status = 'RELEARNING' OR (status = 'PAUSED' AND pausedPrevStatus = 'RELEARNING') THEN 1.0
+                            WHEN status = 'MASTERED' OR (status = 'PAUSED' AND pausedPrevStatus = 'MASTERED') THEN
+                                CASE WHEN masteredCheckCount > 0 THEN 180.0 ELSE 110.0 END
+                            WHEN stage <= 1 THEN 1.0
+                            WHEN stage = 2 THEN 1.5
+                            WHEN stage = 3 THEN 3.0
+                            WHEN stage = 4 THEN 6.0
+                            WHEN stage = 5 THEN 11.0
+                            WHEN stage = 6 THEN 22.0
+                            WHEN stage = 7 THEN 45.0
+                            ELSE 70.0
+                        END AS stability,
+                        CASE
+                            WHEN status = 'RELEARNING' OR (status = 'PAUSED' AND pausedPrevStatus = 'RELEARNING') THEN
+                                CASE resumeStage
+                                    WHEN 4 THEN 5.0
+                                    WHEN 5 THEN 8.0
+                                    WHEN 6 THEN 15.0
+                                    WHEN 9 THEN 30.0
+                                    ELSE 6.0
+                                END
+                            ELSE NULL
+                        END AS recoveryTargetS,
+                        startedAtMs, firstRecitedAtMs, lastReviewedAtMs, nextDueAtMs,
+                        CASE
+                            WHEN status = 'MASTERED'
+                              OR (status = 'PAUSED' AND pausedPrevStatus = 'MASTERED')
+                              OR ((status = 'RELEARNING' OR (status = 'PAUSED' AND pausedPrevStatus = 'RELEARNING')) AND resumeStage = 9)
+                            THEN COALESCE(lastReviewedAtMs, firstRecitedAtMs, updatedAtMs)
+                            ELSE NULL
+                        END AS graduatedAtMs,
+                        0, 0, 0, NULL,
+                        lapseStreak, totalLapses, isLeech, version, deletedAtMs, updatedAtMs
+                    FROM poems
+                    """.trimIndent()
+                )
+
+                db.execSQL("DROP TABLE poems")
+                db.execSQL("ALTER TABLE poems_new RENAME TO poems")
+
+                db.execSQL("ALTER TABLE review_logs ADD COLUMN peekCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE review_logs ADD COLUMN effectiveRating TEXT")
+                db.execSQL("ALTER TABLE review_logs ADD COLUMN cfgSnapshotJson TEXT")
+                db.execSQL("ALTER TABLE review_logs ADD COLUMN starsAwarded INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS app_settings_new (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        childNickname TEXT NOT NULL,
+                        totalStars INTEGER NOT NULL,
+                        streakDays INTEGER NOT NULL,
+                        lastActiveYmd TEXT,
+                        dailyReviewCap INTEGER NOT NULL,
+                        dayCutoffHour INTEGER NOT NULL,
+                        targetRetention REAL NOT NULL,
+                        maxIntervalDays INTEGER NOT NULL,
+                        showPinyinByDefault INTEGER NOT NULL,
+                        parentLockEnabled INTEGER NOT NULL,
+                        ttsSpeed REAL NOT NULL,
+                        serverBaseUrl TEXT NOT NULL,
+                        lastSyncAtMs INTEGER
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    INSERT INTO app_settings_new (
+                        id, childNickname, totalStars, streakDays, lastActiveYmd, dailyReviewCap,
+                        dayCutoffHour, targetRetention, maxIntervalDays, showPinyinByDefault,
+                        parentLockEnabled, ttsSpeed, serverBaseUrl, lastSyncAtMs
+                    )
+                    SELECT
+                        id, childNickname, totalStars, streakDays, lastActiveYmd, dailyReviewCap,
+                        dayCutoffHour, 0.93,
+                        CASE WHEN spotCheckLaterDays BETWEEN 60 AND 365 THEN spotCheckLaterDays ELSE 180 END,
+                        showPinyinByDefault,
+                        parentLockEnabled, ttsSpeed, serverBaseUrl, lastSyncAtMs
+                    FROM app_settings
+                    """.trimIndent()
+                )
+
+                db.execSQL("DROP TABLE app_settings")
+                db.execSQL("ALTER TABLE app_settings_new RENAME TO app_settings")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -35,7 +194,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "poetry_sprout.db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
     }

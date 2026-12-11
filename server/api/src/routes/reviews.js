@@ -1,58 +1,29 @@
 import crypto from 'node:crypto';
-import {
-  DEFAULT_ALGO_CONFIG,
-  applyReview,
-  extractSnapshot,
-  formatLocalYmd,
-  onFirstRecited,
-} from '../domain/ebbinghaus.js';
+import { DEFAULT_ALGO_CONFIG, parseSnapshotForUndo } from '../domain/scheduler.js';
+import { applyPoemEventWithReplay, awardStarsAndStreak } from '../domain/reviewService.js';
 
 async function getUserConfig(app, userId) {
   const s = await app.prisma.userSetting.findUnique({ where: { userId } });
   return {
     dayCutoffHour: s?.dayCutoffHour ?? DEFAULT_ALGO_CONFIG.dayCutoffHour,
-    spotCheckFirstDays: s?.spotCheckFirstDays ?? DEFAULT_ALGO_CONFIG.spotCheckFirstDays,
-    spotCheckLaterDays: s?.spotCheckLaterDays ?? DEFAULT_ALGO_CONFIG.spotCheckLaterDays,
+    targetRetention: s?.targetRetention ?? DEFAULT_ALGO_CONFIG.targetRetention,
+    maxIntervalDays: s?.maxIntervalDays ?? DEFAULT_ALGO_CONFIG.maxIntervalDays,
   };
 }
 
-async function awardStarsAndStreak(prisma, profileId, starDelta, actionDate) {
-  const profile = await prisma.childProfile.findUnique({ where: { id: profileId } });
-  if (!profile) return;
-
-  const todayYmd = formatLocalYmd(actionDate);
-  const yesterday = new Date(actionDate);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayYmd = formatLocalYmd(yesterday);
-
-  let nextStreak = profile.streakDays;
-  if (profile.lastActiveOn === todayYmd) {
-    nextStreak = Math.max(1, profile.streakDays);
-  } else if (profile.lastActiveOn === yesterdayYmd) {
-    nextStreak = profile.streakDays + 1;
-  } else {
-    nextStreak = 1;
-  }
-
-  await prisma.childProfile.update({
-    where: { id: profileId },
-    data: {
-      totalStars: { increment: starDelta },
-      streakDays: nextStreak,
-      lastActiveOn: todayYmd,
-    },
-  });
-}
-
 export async function reviewRoutes(app) {
-  // 首次独立背诵通关 → 正式进入艾宾浩斯 Stage 1（次日巩固 +1 天）
-  app.post('/api/v1/poems/:id/first-recite', { preHandler: [app.authenticate] }, async (request, reply) => {
+  // 初学每日跟读打卡（不推进复习间隔，仅记录熟读天数与偷看信号，奖励 +1 星星）
+  app.post('/api/v1/poems/:id/read-practice', { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params;
-    const { clientEventId, reviewedAt, durationSec, assistMode } = request.body || {};
+    const { clientEventId, reviewedAt, durationSec, assistMode, peekCount } = request.body || {};
     const eventId = clientEventId || crypto.randomUUID();
 
     const dup = await app.prisma.poemReviewLog.findUnique({ where: { clientEventId: eventId } });
     if (dup) {
+      const owned = await app.prisma.childProfile.findFirst({
+        where: { id: dup.profileId, userId: request.user.sub },
+      });
+      if (!owned) return reply.code(404).send({ error: 'POEM_NOT_FOUND' });
       const poem = await app.prisma.poem.findUnique({ where: { id: dup.poemId } });
       return { deduplicated: true, poem, log: dup };
     }
@@ -62,54 +33,43 @@ export async function reviewRoutes(app) {
     });
     if (!poem) return reply.code(404).send({ error: 'POEM_NOT_FOUND' });
     if (poem.status !== 'LEARNING') {
-      return reply.code(409).send({ error: 'ALREADY_STARTED', message: '该古诗已进入艾宾浩斯曲线' });
+      return reply.code(409).send({ error: 'INVALID_STATUS', message: '仅初学中的古诗可记录跟读打卡' });
     }
 
     const now = reviewedAt ? new Date(reviewedAt) : new Date();
     const cfg = await getUserConfig(app, request.user.sub);
-    const beforeSnapshot = extractSnapshot(poem);
-    const nextState = onFirstRecited(now, cfg);
-    const afterSnapshot = extractSnapshot(nextState);
+    const result = await applyPoemEventWithReplay(
+      app.prisma,
+      poem,
+      {
+        clientEventId: eventId,
+        rating: 'READ_PRACTICE',
+        reviewedAt: now,
+        durationSec,
+        assistMode: assistMode ?? 'FULL',
+        peekCount: peekCount ?? 0,
+        cfgSnapshot: cfg,
+      },
+      cfg
+    );
 
-    const [updatedPoem, log] = await app.prisma.$transaction([
-      app.prisma.poem.update({
-        where: { id: poem.id },
-        data: {
-          ...nextState,
-          version: { increment: 1 },
-        },
-      }),
-      app.prisma.poemReviewLog.create({
-        data: {
-          clientEventId: eventId,
-          profileId: poem.profileId,
-          poemId: poem.id,
-          rating: 'FIRST_RECITED',
-          reviewedAt: now,
-          durationSec: durationSec ?? null,
-          assistMode: assistMode ?? 'BLIND',
-          beforeSnapshot,
-          afterSnapshot,
-        },
-      }),
-    ]);
-
-    await awardStarsAndStreak(app.prisma, poem.profileId, 5, now);
-    return { poem: updatedPoem, log };
+    await awardStarsAndStreak(app.prisma, poem.profileId, result.starsAwarded, now);
+    return { poem: result.poem, log: result.log };
   });
 
-  // 4 级复习打卡（脱口而出 / 想了一下 / 有点模糊 / 忘记了）
-  app.post('/api/v1/poems/:id/review', { preHandler: [app.authenticate] }, async (request, reply) => {
+  // 首次独立背诵通关 → 自动计算 D0 并进入 ACTIVE / EARLY_1（次日巩固 +1 天）
+  app.post('/api/v1/poems/:id/first-recite', { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params;
-    const { rating, clientEventId, reviewedAt, durationSec, assistMode, weakLineIndices, note } = request.body || {};
-
-    if (!['PERFECT', 'GOOD', 'FUZZY', 'FORGOT'].includes(rating)) {
-      return reply.code(400).send({ error: 'INVALID_RATING', message: '评价等级必须为 PERFECT / GOOD / FUZZY / FORGOT' });
-    }
-
+    const { clientEventId, reviewedAt, durationSec, assistMode, peekCount, learningReadDays, learningPeekCount } =
+      request.body || {};
     const eventId = clientEventId || crypto.randomUUID();
+
     const dup = await app.prisma.poemReviewLog.findUnique({ where: { clientEventId: eventId } });
     if (dup) {
+      const owned = await app.prisma.childProfile.findFirst({
+        where: { id: dup.profileId, userId: request.user.sub },
+      });
+      if (!owned) return reply.code(404).send({ error: 'POEM_NOT_FOUND' });
       const poem = await app.prisma.poem.findUnique({ where: { id: dup.poemId } });
       return { deduplicated: true, poem, log: dup };
     }
@@ -118,64 +78,88 @@ export async function reviewRoutes(app) {
       where: { id, deletedAt: null, profile: { userId: request.user.sub } },
     });
     if (!poem) return reply.code(404).send({ error: 'POEM_NOT_FOUND' });
-    if (poem.status === 'LEARNING' || poem.status === 'PAUSED') {
+    if (poem.status !== 'LEARNING') {
+      return reply.code(409).send({ error: 'ALREADY_STARTED', message: '该古诗已进入记忆调度曲线' });
+    }
+
+    const now = reviewedAt ? new Date(reviewedAt) : new Date();
+    const cfg = await getUserConfig(app, request.user.sub);
+    const result = await applyPoemEventWithReplay(
+      app.prisma,
+      poem,
+      {
+        clientEventId: eventId,
+        rating: 'FIRST_RECITED',
+        reviewedAt: now,
+        durationSec,
+        assistMode: assistMode ?? 'BLIND',
+        peekCount: peekCount ?? 0,
+        learningReadDays,
+        learningPeekCount,
+        cfgSnapshot: cfg,
+      },
+      cfg
+    );
+
+    await awardStarsAndStreak(app.prisma, poem.profileId, result.starsAwarded, now);
+    return { poem: result.poem, log: result.log };
+  });
+
+  // 4 级复习打卡（支持 assistMode/peekCount 门控与往日 reviewedAt 补录重放）
+  app.post('/api/v1/poems/:id/review', { preHandler: [app.authenticate] }, async (request, reply) => {
+    const { id } = request.params;
+    const { rating, clientEventId, reviewedAt, durationSec, assistMode, peekCount, weakLineIndices, note } =
+      request.body || {};
+
+    if (!['PERFECT', 'GOOD', 'FUZZY', 'FORGOT'].includes(rating)) {
+      return reply
+        .code(400)
+        .send({ error: 'INVALID_RATING', message: '评价等级必须为 PERFECT / GOOD / FUZZY / FORGOT' });
+    }
+
+    const eventId = clientEventId || crypto.randomUUID();
+    const dup = await app.prisma.poemReviewLog.findUnique({ where: { clientEventId: eventId } });
+    if (dup) {
+      const owned = await app.prisma.childProfile.findFirst({
+        where: { id: dup.profileId, userId: request.user.sub },
+      });
+      if (!owned) return reply.code(404).send({ error: 'POEM_NOT_FOUND' });
+      const poem = await app.prisma.poem.findUnique({ where: { id: dup.poemId } });
+      return { deduplicated: true, poem, log: dup };
+    }
+
+    const poem = await app.prisma.poem.findFirst({
+      where: { id, deletedAt: null, profile: { userId: request.user.sub } },
+    });
+    if (!poem) return reply.code(404).send({ error: 'POEM_NOT_FOUND' });
+    if (poem.status !== 'ACTIVE') {
       return reply.code(409).send({ error: 'INVALID_STATUS', message: '当前状态不可直接提交复习打卡' });
     }
 
     const now = reviewedAt ? new Date(reviewedAt) : new Date();
     const cfg = await getUserConfig(app, request.user.sub);
-    const beforeSnapshot = extractSnapshot(poem);
-    const nextState = applyReview(poem, rating, now, cfg);
-    const afterSnapshot = extractSnapshot(nextState);
-
-    const mergedWeak = Array.from(
-      new Set([...(poem.weakLineIndices || []), ...(Array.isArray(weakLineIndices) ? weakLineIndices.map(Number) : [])])
+    const result = await applyPoemEventWithReplay(
+      app.prisma,
+      poem,
+      {
+        clientEventId: eventId,
+        rating,
+        reviewedAt: now,
+        durationSec,
+        assistMode: assistMode ?? 'BLIND',
+        peekCount: peekCount ?? 0,
+        weakLineIndices,
+        note,
+        cfgSnapshot: cfg,
+      },
+      cfg
     );
 
-    const [updatedPoem, log] = await app.prisma.$transaction([
-      app.prisma.poem.update({
-        where: { id: poem.id },
-        data: {
-          status: nextState.status,
-          stage: nextState.stage,
-          easeFactor: nextState.easeFactor,
-          lastReviewedAt: nextState.lastReviewedAt,
-          nextDueAt: nextState.nextDueAt,
-          relearnSteps: nextState.relearnSteps,
-          relearnStepIndex: nextState.relearnStepIndex,
-          relearnFuzzyStreak: nextState.relearnFuzzyStreak,
-          resumeStage: nextState.resumeStage,
-          masteredCheckCount: nextState.masteredCheckCount,
-          lapseStreak: nextState.lapseStreak,
-          totalLapses: nextState.totalLapses,
-          isLeech: nextState.isLeech,
-          weakLineIndices: mergedWeak,
-          version: { increment: 1 },
-        },
-      }),
-      app.prisma.poemReviewLog.create({
-        data: {
-          clientEventId: eventId,
-          profileId: poem.profileId,
-          poemId: poem.id,
-          rating,
-          reviewedAt: now,
-          durationSec: durationSec ?? null,
-          assistMode: assistMode ?? null,
-          weakLineIndices: Array.isArray(weakLineIndices) ? weakLineIndices.map(Number) : [],
-          note: note ? String(note) : null,
-          beforeSnapshot,
-          afterSnapshot,
-        },
-      }),
-    ]);
-
-    const starReward = rating === 'PERFECT' ? 3 : rating === 'GOOD' ? 2 : 1;
-    await awardStarsAndStreak(app.prisma, poem.profileId, starReward, now);
-    return { poem: updatedPoem, log };
+    await awardStarsAndStreak(app.prisma, poem.profileId, result.starsAwarded, now);
+    return { poem: result.poem, log: result.log };
   });
 
-  // 无损撤销最近一次打卡（按 beforeSnapshot 完整回滚）
+  // 无损撤销最近一次打卡（兼容 schemaVersion 2 与旧快照三层还原，并回滚星星）
   app.post('/api/v1/poems/:id/undo', { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params;
     const poem = await app.prisma.poem.findFirst({
@@ -185,39 +169,60 @@ export async function reviewRoutes(app) {
 
     const lastLog = await app.prisma.poemReviewLog.findFirst({
       where: { poemId: poem.id, revertedAt: null },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ reviewedAt: 'desc' }, { createdAt: 'desc' }],
     });
     if (!lastLog) {
       return reply.code(404).send({ error: 'NO_LOG_TO_UNDO', message: '没有可撤销的打卡记录' });
     }
 
-    const snap = lastLog.beforeSnapshot;
-    const [restoredPoem] = await app.prisma.$transaction([
-      app.prisma.poem.update({
+    const snap = parseSnapshotForUndo(lastLog.beforeSnapshot);
+    if (!snap) {
+      return reply.code(422).send({ error: 'INVALID_SNAPSHOT', message: '历史快照损坏，无法安全撤销' });
+    }
+
+    const starsToRollback = Math.max(0, lastLog.starsAwarded ?? 0);
+
+    const restoredPoem = await app.prisma.$transaction(async (tx) => {
+      const updated = await tx.poem.update({
         where: { id: poem.id },
         data: {
           status: snap.status,
-          stage: snap.stage,
-          easeFactor: snap.easeFactor,
-          firstRecitedAt: snap.firstRecitedAt ? new Date(snap.firstRecitedAt) : null,
-          lastReviewedAt: snap.lastReviewedAt ? new Date(snap.lastReviewedAt) : null,
-          nextDueAt: snap.nextDueAt ? new Date(snap.nextDueAt) : null,
-          relearnSteps: snap.relearnSteps || [],
-          relearnStepIndex: snap.relearnStepIndex ?? 0,
-          relearnFuzzyStreak: snap.relearnFuzzyStreak ?? 0,
-          resumeStage: snap.resumeStage ?? null,
-          masteredCheckCount: snap.masteredCheckCount ?? 0,
-          lapseStreak: snap.lapseStreak ?? 0,
-          totalLapses: snap.totalLapses ?? 0,
-          isLeech: Boolean(snap.isLeech),
+          subPhase: snap.subPhase,
+          difficulty: snap.difficulty,
+          stability: snap.stability,
+          recoveryTargetS: snap.recoveryTargetS,
+          graduatedAt: snap.graduatedAt,
+          learningReadDays: snap.learningReadDays,
+          learningReadCount: snap.learningReadCount,
+          learningPeekCount: snap.learningPeekCount,
+          lastReadAt: snap.lastReadAt,
+          firstRecitedAt: snap.firstRecitedAt,
+          lastReviewedAt: snap.lastReviewedAt,
+          nextDueAt: snap.nextDueAt,
+          lapseStreak: snap.lapseStreak,
+          totalLapses: snap.totalLapses,
+          isLeech: snap.isLeech,
           version: { increment: 1 },
         },
-      }),
-      app.prisma.poemReviewLog.update({
+      });
+
+      await tx.poemReviewLog.update({
         where: { id: lastLog.id },
         data: { revertedAt: new Date() },
-      }),
-    ]);
+      });
+
+      if (starsToRollback > 0) {
+        const profile = await tx.childProfile.findUnique({ where: { id: poem.profileId } });
+        if (profile) {
+          await tx.childProfile.update({
+            where: { id: profile.id },
+            data: { totalStars: Math.max(0, (profile.totalStars ?? 0) - starsToRollback) },
+          });
+        }
+      }
+
+      return updated;
+    });
 
     return { ok: true, poem: restoredPoem, revertedLogId: lastLog.id };
   });

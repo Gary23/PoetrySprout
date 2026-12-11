@@ -1,7 +1,9 @@
 FROM node:20-alpine
 
 RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
-    apk add --no-cache openssl
+    apk add --no-cache openssl tzdata
+
+ENV TZ=Asia/Shanghai
 
 WORKDIR /app
 

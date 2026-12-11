@@ -9,13 +9,20 @@ datasource db {
 
 enum PoemStatus {
   LEARNING
-  REVIEWING
-  RELEARNING
-  MASTERED
+  ACTIVE
   PAUSED
 }
 
+enum ActiveSubPhase {
+  NONE
+  EARLY_1
+  EARLY_2
+  NORMAL
+  RECOVER
+}
+
 enum ReviewRating {
+  READ_PRACTICE
   FIRST_RECITED
   PERFECT
   GOOD
@@ -81,18 +88,21 @@ model Poem {
 
   status             PoemStatus      @default(LEARNING)
   pausedPrevStatus   PoemStatus?
-  stage              Int             @default(0)
-  easeFactor         Float           @default(2.0)
+  subPhase           ActiveSubPhase  @default(NONE)
+  difficulty         Float           @default(5.0)
+  stability          Float           @default(0.0)
+  recoveryTargetS    Float?
   startedAt          DateTime        @default(now())
   firstRecitedAt     DateTime?
   lastReviewedAt     DateTime?
   nextDueAt          DateTime?
-  masteredCheckCount Int             @default(0)
+  graduatedAt        DateTime?
 
-  relearnSteps       Int[]           @default([])
-  relearnStepIndex   Int             @default(0)
-  relearnFuzzyStreak Int             @default(0)
-  resumeStage        Int?
+  learningReadDays   Int             @default(0)
+  learningReadCount  Int             @default(0)
+  learningPeekCount  Int             @default(0)
+  lastReadAt         DateTime?
+
   lapseStreak        Int             @default(0)
   totalLapses        Int             @default(0)
   isLeech            Boolean         @default(false)
@@ -121,6 +131,10 @@ model PoemReviewLog {
   reviewedAt      DateTime
   durationSec     Int?
   assistMode      String?
+  peekCount       Int          @default(0)
+  effectiveRating String?
+  cfgSnapshot     Json?
+  starsAwarded    Int          @default(0)
   weakLineIndices Int[]        @default([])
   note            String?
 
@@ -139,8 +153,8 @@ model UserSetting {
   user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   dailyReviewCap      Int      @default(6)
   dayCutoffHour       Int      @default(4)
-  spotCheckFirstDays  Int      @default(120)
-  spotCheckLaterDays  Int      @default(180)
+  targetRetention     Float    @default(0.93)
+  maxIntervalDays     Int      @default(180)
   showPinyinByDefault Boolean  @default(true)
   parentLockEnabled   Boolean  @default(false)
   ttsSpeed            Float    @default(0.85)

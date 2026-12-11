@@ -1,9 +1,13 @@
 package cn.falimora.poetry.data.repository
 
 import android.content.Context
+import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AlgoConfig
-import cn.falimora.poetry.core.algorithm.EbbinghausScheduler
+import cn.falimora.poetry.core.algorithm.AssistMode
+import cn.falimora.poetry.core.algorithm.PoemMeta
 import cn.falimora.poetry.core.algorithm.PoemStatus
+import cn.falimora.poetry.core.algorithm.PoetryScheduler
+import cn.falimora.poetry.core.algorithm.ReplayEvent
 import cn.falimora.poetry.core.algorithm.ReviewRating
 import cn.falimora.poetry.core.algorithm.ScheduleState
 import cn.falimora.poetry.core.pinyin.PinyinHelper
@@ -54,8 +58,8 @@ class PoetryRepository(context: Context) {
         val s = getSettings()
         return AlgoConfig(
             dayCutoffHour = s.dayCutoffHour,
-            spotCheckFirstDays = s.spotCheckFirstDays,
-            spotCheckLaterDays = s.spotCheckLaterDays
+            targetRetention = s.targetRetention,
+            maxIntervalDays = s.maxIntervalDays
         )
     }
 
@@ -77,6 +81,7 @@ class PoetryRepository(context: Context) {
                 translation = preset.translation,
                 tags = preset.tags,
                 status = PoemStatus.LEARNING.name,
+                subPhase = ActiveSubPhase.NONE.name,
                 startedAtMs = now,
                 updatedAtMs = now
             )
@@ -106,6 +111,7 @@ class PoetryRepository(context: Context) {
             translation = translation?.trim()?.ifBlank { null },
             tags = tags,
             status = PoemStatus.LEARNING.name,
+            subPhase = ActiveSubPhase.NONE.name,
             startedAtMs = now,
             updatedAtMs = now
         )
@@ -118,7 +124,7 @@ class PoetryRepository(context: Context) {
         val now = System.currentTimeMillis()
         val updated = if (poem.status == PoemStatus.PAUSED.name) {
             poem.copy(
-                status = poem.pausedPrevStatus ?: PoemStatus.REVIEWING.name,
+                status = poem.pausedPrevStatus ?: PoemStatus.ACTIVE.name,
                 pausedPrevStatus = null,
                 version = poem.version + 1,
                 updatedAtMs = now
@@ -140,14 +146,56 @@ class PoetryRepository(context: Context) {
         poemDao.upsert(poem.copy(deletedAtMs = now, version = poem.version + 1, updatedAtMs = now))
     }
 
-    /** 首次独立背诵通关 → 启动 8 轮纯自然日艾宾浩斯曲线 */
-    suspend fun markFirstRecited(poemId: String, nowMs: Long = System.currentTimeMillis()): PoemEntity? {
+    /** 初学每日跟读打卡（不推进间隔，仅累计天数与偷看信号，奖励 +1 星） */
+    suspend fun recordReadPractice(
+        poemId: String,
+        peekCount: Int = 0,
+        assistMode: String = AssistMode.FULL.name,
+        nowMs: Long = System.currentTimeMillis()
+    ): PoemEntity? {
         val poem = poemDao.getById(poemId) ?: return null
         if (poem.status != PoemStatus.LEARNING.name) return poem
 
         val cfg = getAlgoConfig()
         val before = poem.toScheduleState()
-        val after = EbbinghausScheduler.onFirstRecited(nowMs, cfg)
+        val after = PoetryScheduler.onReadPractice(before, nowMs, peekCount, cfg)
+        val updated = poem.withScheduleState(after, nowMs)
+        poemDao.upsert(updated)
+
+        logDao.insert(
+            ReviewLogEntity(
+                id = "l_${UUID.randomUUID().toString().take(12)}",
+                clientEventId = UUID.randomUUID().toString(),
+                poemId = poem.id,
+                rating = ReviewRating.READ_PRACTICE.name,
+                reviewedAtMs = nowMs,
+                assistMode = assistMode,
+                peekCount = peekCount,
+                effectiveRating = ReviewRating.READ_PRACTICE.name,
+                cfgSnapshotJson = gson.toJson(cfg),
+                starsAwarded = 1,
+                beforeSnapshotJson = PoetryScheduler.extractSnapshotJson(before),
+                afterSnapshotJson = PoetryScheduler.extractSnapshotJson(after)
+            )
+        )
+        awardStarsAndStreak(1, nowMs)
+        return updated
+    }
+
+    /** 首次独立背诵通关 → 自动计算 D0 并启动 FSRS 曲线（EARLY_1） */
+    suspend fun markFirstRecited(
+        poemId: String,
+        assistMode: String = AssistMode.BLIND.name,
+        peekCount: Int = 0,
+        nowMs: Long = System.currentTimeMillis()
+    ): PoemEntity? {
+        val poem = poemDao.getById(poemId) ?: return null
+        if (poem.status != PoemStatus.LEARNING.name) return poem
+
+        val cfg = getAlgoConfig()
+        val before = poem.toScheduleState()
+        val meta = PoemMeta(poem.contentLines, poem.tags, poem.presetCode)
+        val after = PoetryScheduler.onFirstRecited(before, meta, nowMs, cfg)
         val updated = poem.withScheduleState(after, nowMs)
         poemDao.upsert(updated)
 
@@ -158,31 +206,104 @@ class PoetryRepository(context: Context) {
                 poemId = poem.id,
                 rating = ReviewRating.FIRST_RECITED.name,
                 reviewedAtMs = nowMs,
-                assistMode = "BLIND",
-                beforeSnapshotJson = gson.toJson(before),
-                afterSnapshotJson = gson.toJson(after)
+                assistMode = assistMode,
+                peekCount = peekCount,
+                effectiveRating = ReviewRating.FIRST_RECITED.name,
+                cfgSnapshotJson = gson.toJson(cfg),
+                starsAwarded = 5,
+                beforeSnapshotJson = PoetryScheduler.extractSnapshotJson(before),
+                afterSnapshotJson = PoetryScheduler.extractSnapshotJson(after)
             )
         )
         awardStarsAndStreak(5, nowMs)
         return updated
     }
 
-    /** 提交 4 级复习评价（脱口而出 / 想了一下 / 有点模糊 / 忘记了） */
+    /** 提交 4 级复习评价（支持门控降档与往日补录事件序重放） */
     suspend fun submitReview(
         poemId: String,
         rating: ReviewRating,
         assistMode: String,
+        peekCount: Int = 0,
         weakLines: List<Int> = emptyList(),
         nowMs: Long = System.currentTimeMillis()
     ): PoemEntity? {
         val poem = poemDao.getById(poemId) ?: return null
-        val cfg = getAlgoConfig()
-        val before = poem.toScheduleState()
-        val after = EbbinghausScheduler.applyReview(before, rating, nowMs, cfg)
+        if (poem.status != PoemStatus.ACTIVE.name) return null
 
+        val cfg = getAlgoConfig()
+        val modeEnum = runCatching { AssistMode.valueOf(assistMode) }.getOrDefault(AssistMode.BLIND)
+        val existingLogs = logDao.getLogsForPoem(poemId)
+        val latestLog = existingLogs.lastOrNull()
+        val isBackfill = latestLog != null && nowMs < latestLog.reviewedAtMs
         val mergedWeak = (poem.weakLineIndices + weakLines).distinct().sorted()
-        val updated = poem.withScheduleState(after, nowMs).copy(weakLineIndices = mergedWeak)
-        poemDao.upsert(updated)
+        val starDelta = when (rating) {
+            ReviewRating.PERFECT -> 3
+            ReviewRating.GOOD -> 2
+            else -> 1
+        }
+
+        if (!isBackfill) {
+            val before = poem.toScheduleState()
+            val res = PoetryScheduler.applyReview(before, rating, nowMs, cfg, modeEnum, peekCount)
+            val updated = poem.withScheduleState(res.nextState, nowMs).copy(weakLineIndices = mergedWeak)
+            poemDao.upsert(updated)
+
+            logDao.insert(
+                ReviewLogEntity(
+                    id = "l_${UUID.randomUUID().toString().take(12)}",
+                    clientEventId = UUID.randomUUID().toString(),
+                    poemId = poem.id,
+                    rating = rating.name,
+                    reviewedAtMs = nowMs,
+                    assistMode = modeEnum.name,
+                    peekCount = peekCount,
+                    effectiveRating = res.effectiveRating.name,
+                    cfgSnapshotJson = gson.toJson(cfg),
+                    starsAwarded = starDelta,
+                    weakLineIndices = weakLines,
+                    beforeSnapshotJson = PoetryScheduler.extractSnapshotJson(before),
+                    afterSnapshotJson = PoetryScheduler.extractSnapshotJson(res.nextState, res.retrievability)
+                )
+            )
+            awardStarsAndStreak(starDelta, nowMs)
+            return updated
+        }
+
+        // 往日补录分支
+        val anchorLog = existingLogs.lastOrNull { it.reviewedAtMs <= nowMs }
+        val laterLogs = existingLogs.filter { it.reviewedAtMs > nowMs }
+        val anchorState = anchorLog?.let { PoetryScheduler.parseSnapshotForUndo(it.afterSnapshotJson) }
+            ?: ScheduleState()
+
+        val newEvent = ReplayEvent(
+            id = "__new__",
+            rating = rating,
+            reviewedAtMs = nowMs,
+            assistMode = modeEnum,
+            peekCount = peekCount,
+            cfgSnapshot = cfg
+        )
+        val replayList = (listOf(newEvent) + laterLogs.map { l ->
+            ReplayEvent(
+                id = l.id,
+                rating = runCatching { ReviewRating.valueOf(l.rating) }.getOrDefault(ReviewRating.GOOD),
+                reviewedAtMs = l.reviewedAtMs,
+                assistMode = l.assistMode?.let { runCatching { AssistMode.valueOf(it) }.getOrNull() } ?: AssistMode.BLIND,
+                peekCount = l.peekCount,
+                cfgSnapshot = l.cfgSnapshotJson?.let { runCatching { gson.fromJson(it, AlgoConfig::class.java) }.getOrNull() }
+            )
+        }).sortedWith(compareBy<ReplayEvent> { it.reviewedAtMs }.thenBy {
+            when (it.rating) {
+                ReviewRating.READ_PRACTICE -> 0
+                ReviewRating.FIRST_RECITED -> 1
+                else -> 2
+            }
+        })
+
+        val meta = PoemMeta(poem.contentLines, poem.tags, poem.presetCode)
+        val replayed = PoetryScheduler.replayEventsFrom(anchorState, replayList, meta, cfg)
+        val newPatch = replayed.updatedLogs.first { it.eventId == "__new__" }
 
         logDao.insert(
             ReviewLogEntity(
@@ -191,33 +312,65 @@ class PoetryRepository(context: Context) {
                 poemId = poem.id,
                 rating = rating.name,
                 reviewedAtMs = nowMs,
-                assistMode = assistMode,
+                assistMode = modeEnum.name,
+                peekCount = peekCount,
+                effectiveRating = newPatch.effectiveRating.name,
+                cfgSnapshotJson = gson.toJson(cfg),
+                starsAwarded = starDelta,
                 weakLineIndices = weakLines,
-                beforeSnapshotJson = gson.toJson(before),
-                afterSnapshotJson = gson.toJson(after)
+                beforeSnapshotJson = PoetryScheduler.extractSnapshotJson(newPatch.beforeSnapshot),
+                afterSnapshotJson = PoetryScheduler.extractSnapshotJson(newPatch.afterSnapshot, newPatch.retrievability)
             )
         )
-        val starDelta = when (rating) {
-            ReviewRating.PERFECT -> 3
-            ReviewRating.GOOD -> 2
-            else -> 1
+        for (patch in replayed.updatedLogs) {
+            if (patch.eventId == "__new__") continue
+            logDao.updateLogSnapshots(
+                logId = patch.eventId,
+                effectiveRating = patch.effectiveRating.name,
+                beforeJson = PoetryScheduler.extractSnapshotJson(patch.beforeSnapshot),
+                afterJson = PoetryScheduler.extractSnapshotJson(patch.afterSnapshot, patch.retrievability)
+            )
         }
+        val updated = poem.withScheduleState(replayed.finalState, System.currentTimeMillis())
+            .copy(weakLineIndices = mergedWeak)
+        poemDao.upsert(updated)
         awardStarsAndStreak(starDelta, nowMs)
         return updated
     }
 
-    /** 无损撤销最近一次打卡 */
+    /** 无损撤销最近一次打卡（支持三层旧快照兼容与星星回滚） */
     suspend fun undoLastReview(poemId: String): Boolean {
         val poem = poemDao.getById(poemId) ?: return false
         val lastLog = logDao.getLatestValidLog(poemId) ?: return false
-        val before = gson.fromJson(lastLog.beforeSnapshotJson, ScheduleState::class.java) ?: return false
+        val before = PoetryScheduler.parseSnapshotForUndo(lastLog.beforeSnapshotJson) ?: return false
 
         val now = System.currentTimeMillis()
-        val restored = poem.withScheduleState(before, now).copy(
-            firstRecitedAtMs = before.firstRecitedAtMs
+        val restored = poem.copy(
+            status = before.status.name,
+            subPhase = before.subPhase.name,
+            difficulty = before.difficulty,
+            stability = before.stability,
+            recoveryTargetS = before.recoveryTargetS,
+            firstRecitedAtMs = before.firstRecitedAtMs,
+            lastReviewedAtMs = before.lastReviewedAtMs,
+            nextDueAtMs = before.nextDueAtMs,
+            graduatedAtMs = before.graduatedAtMs,
+            learningReadDays = before.learningReadDays,
+            learningReadCount = before.learningReadCount,
+            learningPeekCount = before.learningPeekCount,
+            lastReadAtMs = before.lastReadAtMs,
+            lapseStreak = before.lapseStreak,
+            totalLapses = before.totalLapses,
+            isLeech = before.isLeech,
+            version = poem.version + 1,
+            updatedAtMs = now
         )
         poemDao.upsert(restored)
         logDao.markReverted(lastLog.id, now)
+
+        if (lastLog.starsAwarded > 0) {
+            updateSettings { it.copy(totalStars = (it.totalStars - lastLog.starsAwarded).coerceAtLeast(0)) }
+        }
         return true
     }
 
@@ -225,7 +378,7 @@ class PoetryRepository(context: Context) {
 
     private suspend fun awardStarsAndStreak(starDelta: Int, nowMs: Long) {
         val s = getSettings()
-        val today = EbbinghausScheduler.toLogicalDate(nowMs, s.dayCutoffHour)
+        val today = PoetryScheduler.toLogicalDate(nowMs, s.dayCutoffHour)
         val todayStr = today.toString()
         val yesterdayStr = today.minusDays(1).toString()
 
@@ -253,17 +406,70 @@ class PoetryRepository(context: Context) {
         return cloudClient.loginOrRegister(s.serverBaseUrl, email, password, register, s.childNickname)
     }
 
+    /** 先推后拉双端同步闭环 */
     suspend fun syncNow(): SyncResult {
         val s = getSettings()
         val poems = poemDao.getAllActivePoems()
         val unsynced = logDao.getUnsyncedLogs()
-        val result = cloudClient.pushSync(s.serverBaseUrl, poems, unsynced)
-        if (result.ok) {
-            if (unsynced.isNotEmpty()) {
-                logDao.markSynced(unsynced.map { it.clientEventId })
-            }
-            settingsDao.save(s.copy(lastSyncAtMs = System.currentTimeMillis()))
+        val pushRes = cloudClient.pushSync(s.serverBaseUrl, poems, unsynced)
+        if (!pushRes.ok) return pushRes
+
+        if (unsynced.isNotEmpty()) {
+            logDao.markSynced(unsynced.map { it.clientEventId })
         }
-        return result
+
+        val pullRes = cloudClient.pullSync(s.serverBaseUrl, s.lastSyncAtMs)
+        if (!pullRes.ok) {
+            return SyncResult(
+                ok = true,
+                message = "已推送 ${pushRes.pushedEvents} 条记录（拉取暂未完成：${pullRes.message}）",
+                pushedPoems = pushRes.pushedPoems,
+                pushedEvents = pushRes.pushedEvents
+            )
+        }
+
+        val pendingPoemIds = logDao.getPendingPoemIds().toSet()
+        val toUpsert = pullRes.poems.filter { it.id !in pendingPoemIds }
+        if (toUpsert.isNotEmpty()) {
+            poemDao.upsertAll(toUpsert)
+        }
+        if (pullRes.reviewLogs.isNotEmpty()) {
+            val existingEventIds = logDao.getAllClientEventIds().toSet()
+            val newLogs = pullRes.reviewLogs.filter { it.clientEventId !in existingEventIds }
+            if (newLogs.isNotEmpty()) {
+                logDao.upsertAll(newLogs)
+            }
+            for (remoteLog in pullRes.reviewLogs) {
+                if (remoteLog.clientEventId in existingEventIds && remoteLog.revertedAtMs != null) {
+                    logDao.markRevertedByClientEventId(remoteLog.clientEventId, remoteLog.revertedAtMs)
+                }
+            }
+        }
+
+        val ps = pullRes.settings
+        settingsDao.save(
+            s.copy(
+                totalStars = pullRes.totalStars ?: s.totalStars,
+                streakDays = pullRes.streakDays ?: s.streakDays,
+                lastActiveYmd = pullRes.lastActiveOn ?: s.lastActiveYmd,
+                dailyReviewCap = ps?.dailyReviewCap ?: s.dailyReviewCap,
+                dayCutoffHour = ps?.dayCutoffHour ?: s.dayCutoffHour,
+                targetRetention = ps?.targetRetention ?: s.targetRetention,
+                maxIntervalDays = ps?.maxIntervalDays ?: s.maxIntervalDays,
+                showPinyinByDefault = ps?.showPinyinByDefault ?: s.showPinyinByDefault,
+                parentLockEnabled = ps?.parentLockEnabled ?: s.parentLockEnabled,
+                ttsSpeed = ps?.ttsSpeed ?: s.ttsSpeed,
+                lastSyncAtMs = pullRes.serverTimeMs ?: System.currentTimeMillis()
+            )
+        )
+
+        return SyncResult(
+            ok = true,
+            message = "同步完成：推送 ${pushRes.pushedEvents} 条，拉取 ${toUpsert.size} 首诗",
+            pushedPoems = pushRes.pushedPoems,
+            pushedEvents = pushRes.pushedEvents,
+            pulledPoems = toUpsert.size,
+            pulledLogs = pullRes.reviewLogs.size
+        )
     }
 }

@@ -11,6 +11,8 @@ services:
         condition: service_healthy
     env_file:
       - .env.poetry
+    environment:
+      TZ: Asia/Shanghai
     expose:
       - "3001"
     logging:

@@ -2,13 +2,15 @@ import { pinyin } from 'pinyin-pro';
 import {
   DEFAULT_ALGO_CONFIG,
   computePriorityScore,
+  deriveGrowthTier,
   diffNaturalDays,
   estimateRetentionPercent,
   isDueToday,
   remainingReviewQuota,
-} from '../domain/ebbinghaus.js';
+} from '../domain/scheduler.js';
 
 const PUNCT_RE = /[，。！？、；：“”‘’（）《》·\s]/;
+const FORMAL_REVIEW_RATINGS = ['PERFECT', 'GOOD', 'FUZZY', 'FORGOT'];
 
 function autoGeneratePinyinLines(contentLines) {
   return contentLines.map((line) => {
@@ -30,14 +32,14 @@ async function resolveAlgoConfig(app, userId) {
   const setting = await app.prisma.userSetting.findUnique({ where: { userId } });
   return {
     dayCutoffHour: setting?.dayCutoffHour ?? DEFAULT_ALGO_CONFIG.dayCutoffHour,
-    spotCheckFirstDays: setting?.spotCheckFirstDays ?? DEFAULT_ALGO_CONFIG.spotCheckFirstDays,
-    spotCheckLaterDays: setting?.spotCheckLaterDays ?? DEFAULT_ALGO_CONFIG.spotCheckLaterDays,
+    targetRetention: setting?.targetRetention ?? DEFAULT_ALGO_CONFIG.targetRetention,
+    maxIntervalDays: setting?.maxIntervalDays ?? DEFAULT_ALGO_CONFIG.maxIntervalDays,
     dailyReviewCap: setting?.dailyReviewCap ?? 6,
   };
 }
 
 export async function poemRoutes(app) {
-  // 获取古诗列表（附加实时保留率、是否到期与优先级分）
+  // 获取古诗列表（附加实时保留率、是否到期、优先级分、成长阶段与去重今日复习配额）
   app.get('/api/v1/poems', { preHandler: [app.authenticate] }, async (request, reply) => {
     const { profileId, status, q } = request.query || {};
     const profile = await resolveProfile(app, request.user.sub, profileId);
@@ -60,24 +62,33 @@ export async function poemRoutes(app) {
         where: {
           profileId: profile.id,
           revertedAt: null,
-          rating: { not: 'FIRST_RECITED' },
+          rating: { in: FORMAL_REVIEW_RATINGS },
           reviewedAt: { gte: logSince },
         },
-        select: { reviewedAt: true },
+        select: { poemId: true, reviewedAt: true },
       }),
     ]);
 
-    const todayReviewCount = recentLogs.filter(
-      (log) => diffNaturalDays(log.reviewedAt, now, cfg.dayCutoffHour) === 0
-    ).length;
+    const todayReviewedPoemIds = new Set(
+      recentLogs
+        .filter((log) => diffNaturalDays(log.reviewedAt, now, cfg.dayCutoffHour) === 0)
+        .map((log) => log.poemId)
+    );
+    const todayReviewCount = todayReviewedPoemIds.size;
     const remainingQuota = remainingReviewQuota(cfg.dailyReviewCap, todayReviewCount);
 
-    let enriched = poems.map((p) => ({
-      ...p,
-      retentionPercent: estimateRetentionPercent(p, now, cfg),
-      dueToday: isDueToday(p, now, cfg),
-      priorityScore: computePriorityScore(p, now, cfg),
-    }));
+    let enriched = poems.map((p) => {
+      const growth = deriveGrowthTier(p);
+      return {
+        ...p,
+        retentionPercent: estimateRetentionPercent(p, now, cfg),
+        dueToday: isDueToday(p, now, cfg),
+        priorityScore: computePriorityScore(p, now, cfg),
+        growthTier: growth.tier,
+        growthBadge: growth,
+        isGraduated: Boolean(p.graduatedAt),
+      };
+    });
 
     if (q) {
       const kw = String(q).trim().toLowerCase();
@@ -125,6 +136,7 @@ export async function poemRoutes(app) {
         translation: translation ? String(translation).trim() : null,
         tags: Array.isArray(tags) ? tags.map(String) : [],
         status: 'LEARNING',
+        subPhase: 'NONE',
       },
     });
     return reply.code(201).send(poem);
@@ -163,7 +175,7 @@ export async function poemRoutes(app) {
       data.pausedPrevStatus = existing.status;
       data.status = 'PAUSED';
     } else if (body.action === 'RESUME' && existing.status === 'PAUSED') {
-      data.status = existing.pausedPrevStatus || 'REVIEWING';
+      data.status = existing.pausedPrevStatus || 'ACTIVE';
       data.pausedPrevStatus = null;
     }
 
@@ -201,9 +213,13 @@ export async function poemRoutes(app) {
     if (!poem) return reply.code(404).send({ error: 'POEM_NOT_FOUND' });
 
     const cfg = await resolveAlgoConfig(app, request.user.sub);
+    const growth = deriveGrowthTier(poem);
     return {
       poem,
       retentionPercent: estimateRetentionPercent(poem, new Date(), cfg),
+      growthTier: growth.tier,
+      growthBadge: growth,
+      isGraduated: Boolean(poem.graduatedAt),
       logs: poem.reviewLogs,
     };
   });

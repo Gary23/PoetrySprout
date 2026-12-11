@@ -41,8 +41,25 @@ interface ReviewLogDao {
     @Query("SELECT * FROM review_logs WHERE synced = 0 AND revertedAtMs IS NULL ORDER BY reviewedAtMs ASC")
     suspend fun getUnsyncedLogs(): List<ReviewLogEntity>
 
+    @Query("SELECT DISTINCT poemId FROM review_logs WHERE synced = 0 AND revertedAtMs IS NULL")
+    suspend fun getPendingPoemIds(): List<String>
+
+    @Query("SELECT clientEventId FROM review_logs")
+    suspend fun getAllClientEventIds(): List<String>
+
+    @Query("UPDATE review_logs SET revertedAtMs = :revertedAtMs WHERE clientEventId = :clientEventId AND revertedAtMs IS NULL")
+    suspend fun markRevertedByClientEventId(clientEventId: String, revertedAtMs: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: ReviewLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(logs: List<ReviewLogEntity>)
+
+    @Query(
+        "UPDATE review_logs SET effectiveRating = :effectiveRating, beforeSnapshotJson = :beforeJson, afterSnapshotJson = :afterJson WHERE id = :logId"
+    )
+    suspend fun updateLogSnapshots(logId: String, effectiveRating: String?, beforeJson: String, afterJson: String)
 
     @Query("UPDATE review_logs SET revertedAtMs = :revertedAtMs WHERE id = :logId")
     suspend fun markReverted(logId: String, revertedAtMs: Long)

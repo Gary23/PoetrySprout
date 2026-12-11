@@ -2,6 +2,7 @@ package cn.falimora.poetry.ui.stats
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,8 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.falimora.poetry.core.algorithm.EbbinghausScheduler
 import cn.falimora.poetry.core.algorithm.PoemStatus
+import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.ui.PoetryUiState
 import cn.falimora.poetry.ui.home.StatusTag
@@ -56,8 +57,8 @@ fun StatsScreen(
     onSyncNow: () -> Unit
 ) {
     val s = uiState.settings
-    val mastered = uiState.poems.count { it.status == PoemStatus.MASTERED.name }
-    val reviewing = uiState.poems.count { it.status == PoemStatus.REVIEWING.name || it.status == PoemStatus.RELEARNING.name }
+    val graduated = uiState.poems.count { it.graduatedAtMs != null }
+    val activeCount = uiState.poems.count { it.status == PoemStatus.ACTIVE.name }
     val learning = uiState.poems.count { it.status == PoemStatus.LEARNING.name }
 
     var emailInput by remember { mutableStateOf("") }
@@ -88,8 +89,8 @@ fun StatsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiBox(uiState.poems.size.toString(), "已加入古诗", PoetryColors.Ink, Modifier.weight(1f))
-                    KpiBox(mastered.toString(), "百日已毕业", PoetryColors.Success, Modifier.weight(1f))
-                    KpiBox(reviewing.toString(), "曲线巩固中", PoetryColors.Primary, Modifier.weight(1f))
+                    KpiBox(graduated.toString(), "硕果已毕业", PoetryColors.Success, Modifier.weight(1f))
+                    KpiBox(activeCount.toString(), "曲线巩固中", PoetryColors.Primary, Modifier.weight(1f))
                     KpiBox(learning.toString(), "初学进行中", PoetryColors.Warn, Modifier.weight(1f))
                 }
 
@@ -100,7 +101,7 @@ fun StatsScreen(
                 val today = LocalDate.now()
                 val logDateCounts = remember(uiState.validLogs) {
                     uiState.validLogs.groupingBy {
-                        EbbinghausScheduler.toLogicalDate(it.reviewedAtMs, s.dayCutoffHour)
+                        PoetryScheduler.toLogicalDate(it.reviewedAtMs, s.dayCutoffHour)
                     }.eachCount()
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -182,21 +183,37 @@ fun StatsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("艾宾浩斯算法与家长设置", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+            Text("记忆节奏与家长设置", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(PoetryColors.PaperBg)
-                    .padding(12.dp)
-            ) {
-                Text(
-                    "📅 纯自然日 8 轮毕业节奏：+1 / +1 / +2 / +4 / +7 / +15 / +30 / +45 天（共 105 天毕业，首抽 +120 天 / 后续 +180 天）。",
-                    fontSize = 12.sp,
-                    color = PoetryColors.Ink2,
-                    lineHeight = 19.sp
-                )
+            // 稳固模式 93% / 轻松模式 90% 双选切换卡片
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val isSolid = s.targetRetention >= 0.92
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isSolid) PoetryColors.PrimarySoft else PoetryColors.PaperBg)
+                        .border(1.5.dp, if (isSolid) PoetryColors.Primary else PoetryColors.Border, RoundedCornerShape(14.dp))
+                        .clickable { onUpdateSettings { it.copy(targetRetention = 0.93) } }
+                        .padding(12.dp)
+                ) {
+                    Text("🛡️ 稳固模式 (93%)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("默认推荐 · 巩固更扎实", fontSize = 11.sp, color = PoetryColors.Ink2)
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (!isSolid) PoetryColors.PrimarySoft else PoetryColors.PaperBg)
+                        .border(1.5.dp, if (!isSolid) PoetryColors.Primary else PoetryColors.Border, RoundedCornerShape(14.dp))
+                        .clickable { onUpdateSettings { it.copy(targetRetention = 0.90) } }
+                        .padding(12.dp)
+                ) {
+                    Text("🌿 轻松模式 (90%)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("间隔更宽 · 减负防倦怠", fontSize = 11.sp, color = PoetryColors.Ink2)
+                }
             }
 
             // 每日复习上限滑块
@@ -226,6 +243,18 @@ fun StatsScreen(
             }
 
             // 家长防误触锁
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("家长防误触确认锁", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("开启后提交背诵评价前需家长二次确认", fontSize = 11.sp, color = PoetryColors.Ink3)
+                }
+                Switch(
+                    checked = s.parentLockEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(parentLockEnabled = enabled) } }
+                )
+            }
+
+            // 朗读慢速模式
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("朗读慢速模式（低年级推荐）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)

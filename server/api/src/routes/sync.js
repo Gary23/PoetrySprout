@@ -1,14 +1,18 @@
-import {
-  DEFAULT_ALGO_CONFIG,
-  applyReview,
-  extractSnapshot,
-  onFirstRecited,
-} from '../domain/ebbinghaus.js';
+import { DEFAULT_ALGO_CONFIG } from '../domain/scheduler.js';
+import { applyPoemEventWithReplay, awardStarsAndStreak, sortEventsAsc } from '../domain/reviewService.js';
 
 export async function syncRoutes(app) {
-  // 离线增量推送：支持古诗 upsert + 打卡事件流幂等重放
+  // 离线增量推送：强校验 schemaVersion === 2 + 古诗 upsert + 事件流幂等重放
   app.post('/api/v1/sync/push', { preHandler: [app.authenticate] }, async (request, reply) => {
-    const { profileId, poems = [], reviewEvents = [] } = request.body || {};
+    const { schemaVersion, profileId, poems = [], reviewEvents = [] } = request.body || {};
+
+    if (schemaVersion !== 2) {
+      return reply.code(409).send({
+        error: 'UPGRADE_REQUIRED',
+        message: '当前客户端同步协议版本过旧，请升级 App 后再同步',
+      });
+    }
+
     const profile = await app.prisma.childProfile.findFirst({
       where: { userId: request.user.sub, ...(profileId ? { id: profileId } : {}) },
     });
@@ -17,11 +21,12 @@ export async function syncRoutes(app) {
     const setting = await app.prisma.userSetting.findUnique({ where: { userId: request.user.sub } });
     const cfg = {
       dayCutoffHour: setting?.dayCutoffHour ?? DEFAULT_ALGO_CONFIG.dayCutoffHour,
-      spotCheckFirstDays: setting?.spotCheckFirstDays ?? DEFAULT_ALGO_CONFIG.spotCheckFirstDays,
-      spotCheckLaterDays: setting?.spotCheckLaterDays ?? DEFAULT_ALGO_CONFIG.spotCheckLaterDays,
+      targetRetention: setting?.targetRetention ?? DEFAULT_ALGO_CONFIG.targetRetention,
+      maxIntervalDays: setting?.maxIntervalDays ?? DEFAULT_ALGO_CONFIG.maxIntervalDays,
     };
 
     const appliedPoems = [];
+    const deferredStatusPatches = [];
     for (const item of poems) {
       if (!item.id || !item.title || !Array.isArray(item.contentLines)) continue;
       const existing = await app.prisma.poem.findUnique({ where: { id: item.id } });
@@ -40,17 +45,20 @@ export async function syncRoutes(app) {
             tags: item.tags ?? [],
             weakLineIndices: item.weakLineIndices ?? [],
             status: item.status ?? 'LEARNING',
-            stage: item.stage ?? 0,
-            easeFactor: item.easeFactor ?? 2.0,
+            pausedPrevStatus: item.pausedPrevStatus ?? null,
+            subPhase: item.subPhase ?? 'NONE',
+            difficulty: item.difficulty ?? 5.0,
+            stability: item.stability ?? 0.0,
+            recoveryTargetS: item.recoveryTargetS ?? null,
             startedAt: item.startedAt ? new Date(item.startedAt) : new Date(),
             firstRecitedAt: item.firstRecitedAt ? new Date(item.firstRecitedAt) : null,
             lastReviewedAt: item.lastReviewedAt ? new Date(item.lastReviewedAt) : null,
             nextDueAt: item.nextDueAt ? new Date(item.nextDueAt) : null,
-            relearnSteps: item.relearnSteps ?? [],
-            relearnStepIndex: item.relearnStepIndex ?? 0,
-            relearnFuzzyStreak: item.relearnFuzzyStreak ?? 0,
-            resumeStage: item.resumeStage ?? null,
-            masteredCheckCount: item.masteredCheckCount ?? 0,
+            graduatedAt: item.graduatedAt ? new Date(item.graduatedAt) : null,
+            learningReadDays: item.learningReadDays ?? 0,
+            learningReadCount: item.learningReadCount ?? 0,
+            learningPeekCount: item.learningPeekCount ?? 0,
+            lastReadAt: item.lastReadAt ? new Date(item.lastReadAt) : null,
             lapseStreak: item.lapseStreak ?? 0,
             totalLapses: item.totalLapses ?? 0,
             isLeech: Boolean(item.isLeech),
@@ -60,6 +68,11 @@ export async function syncRoutes(app) {
         });
         appliedPoems.push(created.id);
       } else if (existing.profileId === profile.id && (item.version ?? 1) >= existing.version) {
+        // 延迟 PAUSED/RESUME 状态切换至事件流重放之后，避免离线复习+暂停同批推送触发 500 死锁
+        if (item.status === 'PAUSED' || (item.status && item.status !== 'PAUSED' && existing.status === 'PAUSED')) {
+          deferredStatusPatches.push({ poemId: existing.id, targetStatus: item.status });
+        }
+
         await app.prisma.poem.update({
           where: { id: existing.id },
           data: {
@@ -71,7 +84,7 @@ export async function syncRoutes(app) {
             translation: item.translation ?? existing.translation,
             tags: item.tags ?? existing.tags,
             weakLineIndices: item.weakLineIndices ?? existing.weakLineIndices,
-            deletedAt: item.deletedAt ? new Date(item.deletedAt) : null,
+            ...(item.deletedAt ? { deletedAt: new Date(item.deletedAt) } : {}),
             version: { increment: 1 },
           },
         });
@@ -79,11 +92,11 @@ export async function syncRoutes(app) {
       }
     }
 
-    // 打卡事件按发生时间升序幂等重放
-    const sortedEvents = [...reviewEvents].sort(
-      (a, b) => new Date(a.reviewedAt).getTime() - new Date(b.reviewedAt).getTime()
-    );
+    // 打卡事件按发生时间升序（同时间戳按 READ_PRACTICE -> FIRST_RECITED -> 复习评级）幂等重放
+    const sortedEvents = sortEventsAsc(reviewEvents);
     const appliedEventIds = [];
+    const skippedEventIds = [];
+
     for (const ev of sortedEvents) {
       if (!ev.clientEventId || !ev.poemId || !ev.rating) continue;
       const dup = await app.prisma.poemReviewLog.findUnique({ where: { clientEventId: ev.clientEventId } });
@@ -92,54 +105,57 @@ export async function syncRoutes(app) {
       const poem = await app.prisma.poem.findFirst({
         where: { id: ev.poemId, profileId: profile.id },
       });
-      if (!poem) continue;
+      if (!poem) {
+        skippedEventIds.push(ev.clientEventId);
+        continue;
+      }
 
       const at = ev.reviewedAt ? new Date(ev.reviewedAt) : new Date();
-      const beforeSnapshot = extractSnapshot(poem);
-      const nextState =
-        ev.rating === 'FIRST_RECITED'
-          ? onFirstRecited(at, cfg)
-          : applyReview(poem, ev.rating, at, cfg);
-      const afterSnapshot = extractSnapshot(nextState);
+      const evCfg = ev.cfgSnapshot ?? cfg;
 
-      await app.prisma.$transaction([
-        app.prisma.poem.update({
-          where: { id: poem.id },
-          data: {
-            status: nextState.status,
-            stage: nextState.stage,
-            easeFactor: nextState.easeFactor,
-            firstRecitedAt: nextState.firstRecitedAt ?? poem.firstRecitedAt,
-            lastReviewedAt: nextState.lastReviewedAt,
-            nextDueAt: nextState.nextDueAt,
-            relearnSteps: nextState.relearnSteps,
-            relearnStepIndex: nextState.relearnStepIndex,
-            relearnFuzzyStreak: nextState.relearnFuzzyStreak,
-            resumeStage: nextState.resumeStage,
-            masteredCheckCount: nextState.masteredCheckCount,
-            lapseStreak: nextState.lapseStreak,
-            totalLapses: nextState.totalLapses,
-            isLeech: nextState.isLeech,
-            version: { increment: 1 },
-          },
-        }),
-        app.prisma.poemReviewLog.create({
-          data: {
+      try {
+        const result = await applyPoemEventWithReplay(
+          app.prisma,
+          poem,
+          {
             clientEventId: ev.clientEventId,
-            profileId: profile.id,
-            poemId: poem.id,
             rating: ev.rating,
             reviewedAt: at,
             durationSec: ev.durationSec ?? null,
-            assistMode: ev.assistMode ?? null,
+            assistMode: ev.assistMode ?? 'BLIND',
+            peekCount: ev.peekCount ?? 0,
+            learningReadDays: ev.learningReadDays,
+            learningPeekCount: ev.learningPeekCount,
             weakLineIndices: ev.weakLineIndices ?? [],
             note: ev.note ?? null,
-            beforeSnapshot,
-            afterSnapshot,
+            cfgSnapshot: evCfg,
           },
-        }),
-      ]);
-      appliedEventIds.push(ev.clientEventId);
+          cfg
+        );
+
+        await awardStarsAndStreak(app.prisma, profile.id, result.starsAwarded, at);
+        appliedEventIds.push(ev.clientEventId);
+      } catch (err) {
+        request.log?.warn?.({ err, clientEventId: ev.clientEventId }, 'sync/push skipped conflicting event');
+        skippedEventIds.push(ev.clientEventId);
+      }
+    }
+
+    // 事件重放完毕后，再应用延迟的 PAUSED/RESUME 状态切换
+    for (const patch of deferredStatusPatches) {
+      const latest = await app.prisma.poem.findUnique({ where: { id: patch.poemId } });
+      if (!latest) continue;
+      if (patch.targetStatus === 'PAUSED' && latest.status !== 'PAUSED') {
+        await app.prisma.poem.update({
+          where: { id: latest.id },
+          data: { pausedPrevStatus: latest.status, status: 'PAUSED', version: { increment: 1 } },
+        });
+      } else if (patch.targetStatus !== 'PAUSED' && latest.status === 'PAUSED') {
+        await app.prisma.poem.update({
+          where: { id: latest.id },
+          data: { status: latest.pausedPrevStatus || 'ACTIVE', pausedPrevStatus: null, version: { increment: 1 } },
+        });
+      }
     }
 
     return {
@@ -147,10 +163,11 @@ export async function syncRoutes(app) {
       serverTime: new Date().toISOString(),
       appliedPoemsCount: appliedPoems.length,
       appliedEventsCount: appliedEventIds.length,
+      skippedEventsCount: skippedEventIds.length,
     };
   });
 
-  // 离线增量拉取
+  // 离线增量拉取（含新增及已撤销日志）
   app.get('/api/v1/sync/pull', { preHandler: [app.authenticate] }, async (request, reply) => {
     const { profileId, since } = request.query || {};
     const profile = await app.prisma.childProfile.findFirst({
@@ -165,7 +182,10 @@ export async function syncRoutes(app) {
         orderBy: { updatedAt: 'asc' },
       }),
       app.prisma.poemReviewLog.findMany({
-        where: { profileId: profile.id, createdAt: { gt: sinceDate } },
+        where: {
+          profileId: profile.id,
+          OR: [{ createdAt: { gt: sinceDate } }, { revertedAt: { gt: sinceDate } }],
+        },
         orderBy: { reviewedAt: 'asc' },
       }),
       app.prisma.userSetting.findUnique({ where: { userId: request.user.sub } }),

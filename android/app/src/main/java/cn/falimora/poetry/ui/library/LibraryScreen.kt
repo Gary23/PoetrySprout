@@ -39,14 +39,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AlgoConfig
-import cn.falimora.poetry.core.algorithm.EbbinghausScheduler
 import cn.falimora.poetry.core.algorithm.PoemStatus
+import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.PoemEntity
 import cn.falimora.poetry.data.local.ReviewLogEntity
 import cn.falimora.poetry.ui.home.StatusTag
 import cn.falimora.poetry.ui.theme.PoetryColors
+import com.google.gson.JsonParser
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -68,7 +70,15 @@ fun LibraryScreen(
     val filtered = remember(poems, filter, search) {
         val kw = search.trim().lowercase()
         poems.filter { p ->
-            val okFilter = filter == "ALL" || p.status == filter || (filter == "LEECH" && p.isLeech)
+            val okFilter = when (filter) {
+                "ALL" -> true
+                "RECOVER" -> p.status == PoemStatus.ACTIVE.name && p.subPhase == ActiveSubPhase.RECOVER.name
+                "ACTIVE" -> p.status == PoemStatus.ACTIVE.name
+                "LEARNING" -> p.status == PoemStatus.LEARNING.name
+                "GRADUATED" -> p.graduatedAtMs != null
+                "LEECH" -> p.isLeech
+                else -> p.status == filter
+            }
             val okSearch = kw.isEmpty() || p.title.lowercase().contains(kw) || (p.author ?: "").lowercase().contains(kw)
             okFilter && okSearch
         }
@@ -105,10 +115,10 @@ fun LibraryScreen(
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 LibFilterPill("全部", filter == "ALL") { filter = "ALL" }
-                LibFilterPill("抢救", filter == "RELEARNING") { filter = "RELEARNING" }
-                LibFilterPill("复习", filter == "REVIEWING") { filter = "REVIEWING" }
+                LibFilterPill("唤醒", filter == "RECOVER") { filter = "RECOVER" }
+                LibFilterPill("巩固", filter == "ACTIVE") { filter = "ACTIVE" }
                 LibFilterPill("初学", filter == "LEARNING") { filter = "LEARNING" }
-                LibFilterPill("毕业", filter == "MASTERED") { filter = "MASTERED" }
+                LibFilterPill("毕业", filter == "GRADUATED") { filter = "GRADUATED" }
             }
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -139,7 +149,7 @@ fun LibraryScreen(
                                     color = PoetryColors.Ink2
                                 )
                             }
-                            PoemStatusBadge(p.status)
+                            PoemStatusBadge(p)
                         }
                     }
                 }
@@ -165,8 +175,8 @@ fun LibraryScreen(
                 val poemLogs = remember(logs, selectedPoem.id) {
                     logs.filter { it.poemId == selectedPoem.id }.sortedBy { it.reviewedAtMs }
                 }
-                val cfg = AlgoConfig(settings.dayCutoffHour, settings.spotCheckFirstDays, settings.spotCheckLaterDays)
-                val retention = EbbinghausScheduler.estimateRetentionPercent(selectedPoem.toScheduleState(), System.currentTimeMillis(), cfg)
+                val cfg = AlgoConfig(settings.dayCutoffHour, settings.targetRetention, settings.maxIntervalDays)
+                val retention = PoetryScheduler.estimateRetentionPercent(selectedPoem.toScheduleState(), System.currentTimeMillis(), cfg)
 
                 // 头部与操作
                 Row(
@@ -183,7 +193,7 @@ fun LibraryScreen(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "〔${selectedPoem.dynasty.orEmpty()}〕${selectedPoem.author.orEmpty()} · 难度系数 EF ${String.format("%.2f", selectedPoem.easeFactor)} · 累计遗忘 ${selectedPoem.totalLapses} 次 · 当前记忆约 $retention%",
+                            text = "〔${selectedPoem.dynasty.orEmpty()}〕${selectedPoem.author.orEmpty()} · 难度 D=${String.format("%.2f", selectedPoem.difficulty)} · 稳定 S=${String.format("%.1f", selectedPoem.stability)}天 · 记忆约 $retention%",
                             fontSize = 12.sp,
                             color = PoetryColors.Ink2
                         )
@@ -201,7 +211,8 @@ fun LibraryScreen(
                     }
                 }
 
-                // 艾宾浩斯记忆保留率可视化曲线图（Native Canvas）
+                // 幂律记忆保留率可视化曲线图（Native Canvas）
+                val targetPct = (settings.targetRetention * 100).toInt()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,14 +222,15 @@ fun LibraryScreen(
                         .padding(14.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("📈 艾宾浩斯记忆保留率轨迹 R(t) = e^(-t/S)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                        Text("绿虚线 = 80% 安全记忆线", fontSize = 11.sp, color = PoetryColors.Success)
+                        Text("📈 幂律记忆保留率轨迹 R(t) = (1 + F·t/S)^(-0.5)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+                        Text("绿虚线 = $targetPct% 目标保留线", fontSize = 11.sp, color = PoetryColors.Success)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    EbbinghausCurveCanvas(
+                    MemoryCurveCanvas(
                         logs = poemLogs,
                         currentRetention = retention,
-                        isRelearning = selectedPoem.status == PoemStatus.RELEARNING.name,
+                        targetRetention = settings.targetRetention,
+                        isRecovering = selectedPoem.subPhase == ActiveSubPhase.RECOVER.name,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(170.dp)
@@ -273,10 +285,11 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun EbbinghausCurveCanvas(
+private fun MemoryCurveCanvas(
     logs: List<ReviewLogEntity>,
     currentRetention: Int,
-    isRelearning: Boolean,
+    targetRetention: Double,
+    isRecovering: Boolean,
     modifier: Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -289,12 +302,12 @@ private fun EbbinghausCurveCanvas(
         val usableW = w - padL - padR
         val usableH = h - padT - padB
 
-        // 80% 安全警戒线
-        val y80 = padT + usableH * 0.20f
+        // 目标保留率虚线（93% 或 90%）
+        val yTarget = padT + usableH * (1f - targetRetention.toFloat().coerceIn(0.8f, 0.97f))
         drawLine(
             color = PoetryColors.Success,
-            start = Offset(padL, y80),
-            end = Offset(w - padR, y80),
+            start = Offset(padL, yTarget),
+            end = Offset(w - padR, yTarget),
             strokeWidth = 2f,
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
         )
@@ -308,7 +321,6 @@ private fun EbbinghausCurveCanvas(
 
         if (logs.isEmpty()) return@Canvas
 
-        // 按历次复习记录生成艾宾浩斯锯齿曲线
         val segments = logs.size.coerceAtLeast(1)
         val stepW = usableW / (segments + 0.4f)
         val path = Path()
@@ -317,70 +329,88 @@ private fun EbbinghausCurveCanvas(
 
         logs.forEachIndexed { idx, log ->
             val nextX = padL + (idx + 1) * stepW
-            val dipRatio = when (log.rating) {
-                "FORGOT" -> 0.72f
-                "FUZZY" -> 0.45f
-                else -> 0.24f
+            val parsedR = runCatching {
+                val obj = JsonParser.parseString(log.afterSnapshotJson).asJsonObject
+                val el = obj.get("retrievabilityAtReview")
+                if (el != null && !el.isJsonNull) el.asFloat else null
+            }.getOrNull()
+
+            val dipRatio = if (parsedR != null) {
+                (1f - parsedR).coerceIn(0.03f, 0.85f)
+            } else {
+                when (log.rating) {
+                    "FORGOT" -> 0.72f
+                    "FUZZY" -> 0.45f
+                    "READ_PRACTICE", "FIRST_RECITED" -> 0.10f
+                    else -> 0.16f
+                }
             }
             val dipY = padT + usableH * dipRatio
             val ctrlX = (curX + nextX) / 2f
-            path.quadraticTo(ctrlX, dipY + 8f, nextX, dipY)
+            path.quadraticTo(ctrlX, dipY + 6f, nextX, dipY)
 
-            val pointColor = when (log.rating) {
+            val eff = log.effectiveRating ?: log.rating
+            val pointColor = when (eff) {
                 "FORGOT" -> PoetryColors.Rescue
                 "FUZZY" -> PoetryColors.Warn
+                "READ_PRACTICE", "FIRST_RECITED" -> Color(0xFFB86B11)
                 else -> PoetryColors.Primary
             }
             drawCircle(color = pointColor, radius = 6f, center = Offset(nextX, dipY))
 
-            // 复习后记忆瞬间拉升回接近 100%
             path.lineTo(nextX + 2f, padT + 4f)
             curX = nextX + 2f
         }
 
-        // 最后一段绘制到当前估算保留率
         val endX = (w - padR).coerceAtLeast(curX + 20f)
         val curY = padT + usableH * (1f - currentRetention / 100f)
         path.quadraticTo((curX + endX) / 2f, curY, endX, curY)
 
         drawPath(
             path = path,
-            color = if (isRelearning) PoetryColors.Rescue else PoetryColors.Primary,
+            color = if (isRecovering) PoetryColors.Rescue else PoetryColors.Primary,
             style = Stroke(width = 4.5f, cap = StrokeCap.Round)
         )
         drawCircle(
-            color = if (isRelearning) PoetryColors.Rescue else PoetryColors.Success,
+            color = if (isRecovering) PoetryColors.Rescue else PoetryColors.Success,
             radius = 7f,
             center = Offset(endX, curY)
         )
     }
 }
 
-private fun statusLabel(p: PoemEntity): String = when (p.status) {
-    PoemStatus.LEARNING.name -> "初学中"
-    PoemStatus.RELEARNING.name -> "抢救第 ${p.relearnStepIndex + 1}/${p.relearnSteps.size.coerceAtLeast(1)} 步"
-    PoemStatus.MASTERED.name -> "已毕业（105天通关）"
-    PoemStatus.PAUSED.name -> "已暂停"
-    else -> "第 ${p.stage}/8 轮 · ${EbbinghausScheduler.getStageName(p.stage)}"
+private fun statusLabel(p: PoemEntity): String {
+    val st = p.toScheduleState()
+    val growth = PoetryScheduler.deriveGrowthTier(st)
+    return when {
+        p.status == PoemStatus.LEARNING.name -> "初学跟读 · 已读 ${p.learningReadDays} 天"
+        p.status == PoemStatus.PAUSED.name -> "已暂停"
+        st.subPhase == ActiveSubPhase.RECOVER -> "💧 露珠唤醒中"
+        st.graduatedAtMs != null -> "🍎 硕果毕业 · S=${String.format("%.0f", st.stability)}天"
+        else -> "${growth.icon} ${growth.label} · S=${String.format("%.1f", st.stability)}天"
+    }
 }
 
 private fun ratingCn(r: String): String = when (r) {
-    "FIRST_RECITED" -> "首次独立背诵通关 → 启动 8 轮曲线"
+    "READ_PRACTICE" -> "初学每日熟读打卡"
+    "FIRST_RECITED" -> "首次独立背诵通关 → 开启 FSRS 曲线"
     "PERFECT" -> "脱口而出"
     "GOOD" -> "想了一下背出"
-    "FUZZY" -> "有点模糊（触发轻度巩固）"
-    "FORGOT" -> "忘记了（当场唤醒 + 启动抢救）"
+    "FUZZY" -> "有点模糊（触发唤醒巩固）"
+    "FORGOT" -> "忘记了（当场唤醒 + 柔性恢复）"
     else -> r
 }
 
 @Composable
-private fun PoemStatusBadge(status: String) {
-    val (text, bg, fg) = when (status) {
-        PoemStatus.RELEARNING.name -> Triple("抢救中", PoetryColors.RescueSoft, PoetryColors.Rescue)
-        PoemStatus.REVIEWING.name -> Triple("复习中", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
-        PoemStatus.LEARNING.name -> Triple("初学中", PoetryColors.WarnSoft, Color(0xFFB86B11))
-        PoemStatus.MASTERED.name -> Triple("已毕业", PoetryColors.SuccessSoft, PoetryColors.Success)
-        else -> Triple("已暂停", PoetryColors.BorderSoft, PoetryColors.Ink3)
+private fun PoemStatusBadge(p: PoemEntity) {
+    val st = p.toScheduleState()
+    val growth = PoetryScheduler.deriveGrowthTier(st)
+    val (text, bg, fg) = when {
+        p.status == PoemStatus.LEARNING.name -> Triple("初学中", PoetryColors.WarnSoft, Color(0xFFB86B11))
+        p.status == PoemStatus.PAUSED.name -> Triple("已暂停", PoetryColors.BorderSoft, PoetryColors.Ink3)
+        st.subPhase == ActiveSubPhase.RECOVER -> Triple("唤醒中", PoetryColors.RescueSoft, PoetryColors.Rescue)
+        st.graduatedAtMs != null -> Triple("已毕业", PoetryColors.SuccessSoft, PoetryColors.Success)
+        else -> Triple(growth.label, PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
     }
     StatusTag(text, bg, fg)
 }

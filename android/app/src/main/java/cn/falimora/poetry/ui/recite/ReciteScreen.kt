@@ -27,7 +27,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,21 +39,24 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AlgoConfig
-import cn.falimora.poetry.core.algorithm.EbbinghausScheduler
+import cn.falimora.poetry.core.algorithm.AssistMode
 import cn.falimora.poetry.core.algorithm.PoemStatus
+import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.core.algorithm.ReviewRating
 import cn.falimora.poetry.core.pinyin.PinyinHelper
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.PoemEntity
+import cn.falimora.poetry.ui.ReciteSessionState
 import cn.falimora.poetry.ui.home.StatusTag
 import cn.falimora.poetry.ui.theme.PoetryColors
 
-enum class AssistMode(val label: String) {
-    FULL("全文跟读"),
-    FIRST_CHAR("首字提示"),
-    CLOZE("易错挖空"),
-    BLIND("全遮盲背")
+private fun AssistMode.cnLabel(): String = when (this) {
+    AssistMode.FULL -> "全文跟读"
+    AssistMode.FIRST_CHAR -> "首字提示"
+    AssistMode.CLOZE -> "易错挖空"
+    AssistMode.BLIND -> "全遮盲背"
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -62,13 +64,18 @@ enum class AssistMode(val label: String) {
 fun ReciteScreen(
     poem: PoemEntity?,
     settings: AppSettingsEntity,
+    session: ReciteSessionState,
     speakingLineIndex: Int,
     onBackHome: () -> Unit,
     onGoEditor: () -> Unit,
+    onSetAssistMode: (AssistMode) -> Unit,
+    onToggleRevealChar: (Int, Int) -> Unit,
+    onToggleWeakLine: (Int) -> Unit,
     onSpeak: (PoemEntity) -> Unit,
     onStopSpeak: () -> Unit,
+    onReadPractice: (String) -> Unit,
     onFirstRecited: (String) -> Unit,
-    onSubmitReview: (String, ReviewRating, String, List<Int>) -> Unit
+    onSubmitReview: (String, ReviewRating) -> Unit
 ) {
     if (poem == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -83,19 +90,29 @@ fun ReciteScreen(
         return
     }
 
-    val isLearning = poem.status == PoemStatus.LEARNING.name
-    val isRescue = poem.status == PoemStatus.RELEARNING.name
-    val isMastered = poem.status == PoemStatus.MASTERED.name
+    val st = poem.toScheduleState()
+    val growth = PoetryScheduler.deriveGrowthTier(st)
+    val isLearning = st.status == PoemStatus.LEARNING
+    val isPaused = st.status == PoemStatus.PAUSED
+    val isRescue = st.subPhase == ActiveSubPhase.RECOVER
+    val isGraduated = st.graduatedAtMs != null
 
-    var assistMode by remember(poem.id) {
-        mutableStateOf(if (isLearning) AssistMode.FULL else AssistMode.BLIND)
-    }
+    val assistMode = session.assistMode
+    val revealedChars = session.revealedChars
+    val sessionWeakLines = session.sessionWeakLines
+
     var showPinyin by remember(poem.id) { mutableStateOf(settings.showPinyinByDefault) }
     var showTranslation by remember(poem.id) { mutableStateOf(false) }
     var showForgotModal by remember(poem.id) { mutableStateOf(false) }
+    var pendingParentConfirm by remember(poem.id) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
-    val revealedChars = remember(poem.id, assistMode) { mutableStateListOf<String>() }
-    val sessionWeakLines = remember(poem.id) { mutableStateListOf<Int>() }
+    fun triggerWithParentLock(actionLabel: String, action: () -> Unit) {
+        if (settings.parentLockEnabled) {
+            pendingParentConfirm = actionLabel to action
+        } else {
+            action()
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxSize(),
@@ -123,14 +140,15 @@ fun ReciteScreen(
                         Text("← 返回")
                     }
                     when {
+                        isPaused -> StatusTag("⏸️ 已暂停排期", PoetryColors.BorderSoft, PoetryColors.Ink3)
                         isRescue -> StatusTag(
-                            "🛡️ 抢救加固 · 第 ${poem.relearnStepIndex + 1}/${poem.relearnSteps.size.coerceAtLeast(1)} 步",
+                            "💧 露珠唤醒 · 明日通过后恢复 ${String.format("%.1f", st.recoveryTargetS ?: 3.0)} 天",
                             PoetryColors.RescueSoft,
                             PoetryColors.Rescue
                         )
-                        isLearning -> StatusTag("🌱 初学模式 · 待首次独立背出", PoetryColors.WarnSoft, Color(0xFFB86B11))
-                        poem.status == PoemStatus.MASTERED.name -> StatusTag("🏆 已毕业 · 荣誉抽查", PoetryColors.SuccessSoft, PoetryColors.Success)
-                        else -> StatusTag("📅 第 ${poem.stage}/8 轮 · ${EbbinghausScheduler.getStageName(poem.stage)}", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
+                        isLearning -> StatusTag("🌱 初学跟读 · 已读 ${st.learningReadDays} 天", PoetryColors.WarnSoft, Color(0xFFB86B11))
+                        isGraduated -> StatusTag("🍎 硕果毕业 · 勋章保鲜", PoetryColors.SuccessSoft, PoetryColors.Success)
+                        else -> StatusTag("${growth.icon} ${growth.label} (Lv.${growth.tier})", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
                     }
                 }
 
@@ -201,7 +219,7 @@ fun ReciteScreen(
                         val pys = poem.pinyinLines.getOrNull(li).orEmpty()
                         line.forEachIndexed { ci, ch ->
                             val isPunct = PinyinHelper.isPunctuation(ch)
-                            val key = "$li-$ci"
+                            val key = li to ci
                             val initiallyMasked = !isPunct && when (assistMode) {
                                 AssistMode.FULL -> false
                                 AssistMode.FIRST_CHAR -> ci > 0
@@ -216,9 +234,9 @@ fun ReciteScreen(
                                 modifier = Modifier
                                     .padding(horizontal = if (isPunct) 1.dp else 3.dp)
                                     .clickable(enabled = masked) {
-                                        revealedChars.add(key)
+                                        onToggleRevealChar(li, ci)
                                         if (assistMode == AssistMode.BLIND && li !in sessionWeakLines) {
-                                            sessionWeakLines.add(li)
+                                            onToggleWeakLine(li)
                                         }
                                     },
                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -292,11 +310,11 @@ fun ReciteScreen(
                             .clip(RoundedCornerShape(99.dp))
                             .background(if (active) PoetryColors.Primary else PoetryColors.CardBg)
                             .border(1.dp, if (active) PoetryColors.Primary else PoetryColors.Border, RoundedCornerShape(99.dp))
-                            .clickable { assistMode = mode }
+                            .clickable { onSetAssistMode(mode) }
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(
-                            text = mode.label,
+                            text = mode.cnLabel(),
                             color = if (active) Color.White else PoetryColors.Ink2,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
@@ -313,7 +331,7 @@ fun ReciteScreen(
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 艾宾浩斯 8 轮进度条卡片
+            // 5 阶诗芽成长进度卡
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -325,26 +343,24 @@ fun ReciteScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         text = when {
-                            isLearning -> "初学阶段（未入曲线）"
-                            isRescue -> if (poem.resumeStage == 9) "抢救目标：恢复已毕业" else "抢救目标：第 ${poem.resumeStage ?: 6}/8 轮"
-                            isMastered -> "已毕业（105天通关）"
-                            else -> "标准第 ${poem.stage} / 8 轮"
+                            isLearning -> "初学跟读（已读 ${st.learningReadDays} 天）"
+                            isRescue -> "💧 露珠唤醒中"
+                            isGraduated -> "🍎 硕果毕业（勋章保鲜）"
+                            else -> "${growth.icon} ${growth.label} (Lv.${growth.tier}/5)"
                         },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = PoetryColors.Ink
                     )
-                    Text("难度系数 ${String.format("%.2f", poem.easeFactor)}", fontSize = 12.sp, color = PoetryColors.Ink3)
+                    Text("难度 ${String.format("%.2f", st.difficulty)} · 稳定 ${String.format("%.1f", st.stability)}天", fontSize = 11.sp, color = PoetryColors.Ink3)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = when {
-                        isRescue && poem.resumeStage == 9 ->
-                            "纯天级短周期抢救中，全部通过后无缝恢复已毕业状态，不剥夺毕业勋章。"
-                        isRescue ->
-                            "纯天级短周期抢救中，全部通过后无缝回归第 ${poem.resumeStage ?: 6} 轮，不打回原点。"
-                        else ->
-                            "纯自然日调度：+1/+1/+2/+4/+7/+15/+30/+45 天，动态以今天打卡日顺延。"
+                        isLearning -> "累计熟读 ${st.learningReadCount} 遍，脱稿独立背出后开启 FSRS 智能曲线。"
+                        isRescue -> "温柔唤醒中，明日盲背通过后即恢复 ${String.format("%.1f", st.recoveryTargetS ?: 3.0)} 天记忆周期。"
+                        isGraduated -> "已点亮毕业勋章（S ≥ 90 天），到期保鲜抽查不会剥夺勋章。"
+                        else -> "智能幂律遗忘曲线：根据每次回忆把握度动态计算最省力的复习间隔。"
                     },
                     fontSize = 12.sp,
                     color = PoetryColors.Ink2,
@@ -352,11 +368,11 @@ fun ReciteScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    for (i in 1..8) {
+                    for (i in 1..5) {
                         val c = when {
-                            poem.status == PoemStatus.MASTERED.name || i < poem.stage -> PoetryColors.Success
-                            i == poem.stage && isRescue -> PoetryColors.Rescue
-                            i == poem.stage -> PoetryColors.Primary
+                            isGraduated || i < growth.tier -> PoetryColors.Success
+                            i == growth.tier && isRescue -> PoetryColors.Rescue
+                            i == growth.tier -> PoetryColors.Primary
                             else -> PoetryColors.BorderSoft
                         }
                         Box(
@@ -381,15 +397,46 @@ fun ReciteScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (isLearning) {
-                    Text("初学通关验收", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
+                if (isPaused) {
+                    Text("排期已暂停", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(PoetryColors.PaperBg)
+                            .padding(14.dp)
+                    ) {
+                        Text(
+                            "⏸️ 该古诗当前处于「暂停排期」状态，暂不参与记忆调度。你可以自由跟读复习，如需恢复排期请前往「诗词书架」点击「恢复排期」。",
+                            fontSize = 13.sp,
+                            color = PoetryColors.Ink2,
+                            lineHeight = 20.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = onBackHome,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("返回今日背诵")
+                    }
+                } else if (isLearning) {
+                    Text("初学跟读与通关", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
+                    RatingActionButton(
+                        emoji = "📖",
+                        title = "今日已熟读 (+1⭐)",
+                        subtitle = "记录今日跟读天数，不急着背出也能攒星星",
+                        bg = PoetryColors.WarnSoft,
+                        border = Color(0xFFF2D2A2),
+                        onClick = { onReadPractice(poem.id) }
+                    )
                     RatingActionButton(
                         emoji = "🌟",
-                        title = "首次独立背出！开启艾宾浩斯",
-                        subtitle = "明日早 07:00 解锁第 1/8 轮（连背第 2 天）",
+                        title = "首次独立背出！开启记忆曲线 (+5⭐)",
+                        subtitle = "明日早 07:00 解锁初生新芽巩固",
                         bg = PoetryColors.SuccessSoft,
                         border = Color(0xFFBFE6CC),
-                        onClick = { onFirstRecited(poem.id) }
+                        onClick = { triggerWithParentLock("首次独立背出通关") { onFirstRecited(poem.id) } }
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     Box(
@@ -400,77 +447,68 @@ fun ReciteScreen(
                             .padding(12.dp)
                     ) {
                         Text(
-                            "💡 建议先用「全文跟读 → 首字提示 → 全遮盲背」循序练熟，首次独立背完再点击通关。",
+                            "💡 建议先用「全文跟读 → 首字提示 → 全遮盲背」循序练熟，每天点一次「今日已熟读」，首次独立背完再点击通关。",
                             fontSize = 12.sp,
                             color = PoetryColors.Ink2,
                             lineHeight = 19.sp
                         )
                     }
                 } else {
-                    val cfg = AlgoConfig(settings.dayCutoffHour, settings.spotCheckFirstDays, settings.spotCheckLaterDays)
-                    val nextGap = if (poem.stage >= 8) {
-                        settings.spotCheckFirstDays
-                    } else {
-                        EbbinghausScheduler.calcStageGapDays(poem.stage + 1, poem.easeFactor)
-                    }
-                    val passSubtitle = when {
-                        isRescue && poem.relearnStepIndex + 1 < poem.relearnSteps.size ->
-                            "进入抢救下一步（+${poem.relearnSteps[poem.relearnStepIndex + 1]} 天）"
-                        isRescue && poem.resumeStage == 9 ->
-                            "完成抢救！恢复已毕业状态"
-                        isRescue ->
-                            "完成抢救！回归第 ${poem.resumeStage ?: 6} 轮"
-                        isMastered ->
-                            "荣誉抽查通过 🏆（+${EbbinghausScheduler.nextSpotCheckDays(poem.masteredCheckCount + 1, cfg)} 天后再次抽查）"
-                        poem.stage >= 8 ->
-                            "通关毕业 🎉（+${settings.spotCheckFirstDays} 天首次保鲜抽查）"
-                        else ->
-                            "进入第 ${poem.stage + 1}/8 轮 · 约 +$nextGap 天后"
-                    }
-                    val fuzzySubtitle = when {
-                        isRescue && poem.relearnFuzzyStreak >= 1 ->
-                            "上次已模糊，再次模糊将视同忘记并重置回第 1 步"
-                        isRescue ->
-                            "当前步骤明天(+1天)再测一次；连续两次将视同忘记"
-                        isMastered ->
-                            "保留毕业勋章，轻度抢救（+1天 → +7天）后恢复"
-                        else ->
-                            "先明天(+1天)巩固，小幅回退不归零"
-                    }
+                    val cfg = AlgoConfig(settings.dayCutoffHour, settings.targetRetention, settings.maxIntervalDays)
+                    val nowMs = System.currentTimeMillis()
+                    val previewPerfect = PoetryScheduler.applyReview(st, ReviewRating.PERFECT, nowMs, cfg, assistMode, session.peekCount)
+                    val previewGood = PoetryScheduler.applyReview(st, ReviewRating.GOOD, nowMs, cfg, assistMode, session.peekCount)
+                    val previewFuzzy = PoetryScheduler.applyReview(st, ReviewRating.FUZZY, nowMs, cfg, assistMode, session.peekCount)
+                    val isGated = assistMode != AssistMode.BLIND || session.peekCount > 0
 
                     Text("家长背诵验收评价", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
+                    if (isGated) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(PoetryColors.WarnSoft)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "💧 当前使用了辅助提示或偷看(${session.peekCount}字)，评价将温柔安排明日盲背确认",
+                                fontSize = 11.sp,
+                                color = Color(0xFF9C5809)
+                            )
+                        }
+                    }
                     RatingActionButton(
                         emoji = "🌟",
                         title = "脱口而出",
-                        subtitle = passSubtitle,
+                        subtitle = "预计 +${previewPerfect.nextGapDays} 天后复习",
                         bg = Color(0xFFF4FBF6),
                         border = Color(0xFFBFE6CC),
-                        onClick = { onSubmitReview(poem.id, ReviewRating.PERFECT, assistMode.name, sessionWeakLines.toList()) }
+                        onClick = { triggerWithParentLock("提交评价：脱口而出") { onSubmitReview(poem.id, ReviewRating.PERFECT) } }
                     )
                     RatingActionButton(
                         emoji = "👍",
                         title = "想了一下背出",
-                        subtitle = passSubtitle,
+                        subtitle = "预计 +${previewGood.nextGapDays} 天后复习",
                         bg = Color(0xFFF3FAF8),
                         border = Color(0xFFBFE2DC),
-                        onClick = { onSubmitReview(poem.id, ReviewRating.GOOD, assistMode.name, sessionWeakLines.toList()) }
+                        onClick = { triggerWithParentLock("提交评价：想了一下背出") { onSubmitReview(poem.id, ReviewRating.GOOD) } }
                     )
                     RatingActionButton(
                         emoji = "🤔",
                         title = "有点模糊（需提示）",
-                        subtitle = fuzzySubtitle,
+                        subtitle = "预计 +${previewFuzzy.nextGapDays} 天后唤醒巩固，不清零",
                         bg = Color(0xFFFFF9EE),
                         border = Color(0xFFF2D2A2),
-                        onClick = { onSubmitReview(poem.id, ReviewRating.FUZZY, assistMode.name, sessionWeakLines.toList()) }
+                        onClick = { triggerWithParentLock("提交评价：有点模糊") { onSubmitReview(poem.id, ReviewRating.FUZZY) } }
                     )
                     RatingActionButton(
                         emoji = "🔄",
                         title = "忘记了（重学）",
-                        subtitle = "当场再读 1 遍，启动纯天级抢救",
+                        subtitle = "当场再读 1 遍，启动温柔唤醒 (+1天)",
                         bg = Color(0xFFFFF5F3),
                         border = Color(0xFFF2C4BB),
                         onClick = {
-                            assistMode = AssistMode.FULL
+                            onSetAssistMode(AssistMode.FULL)
                             showForgotModal = true
                         }
                     )
@@ -479,32 +517,46 @@ fun ReciteScreen(
         }
     }
 
+    if (pendingParentConfirm != null) {
+        val (label, action) = pendingParentConfirm!!
+        AlertDialog(
+            onDismissRequest = { pendingParentConfirm = null },
+            containerColor = PoetryColors.CardBg,
+            title = { Text("🔒 家长防误触确认", fontWeight = FontWeight.Bold) },
+            text = { Text("确认由家长核验后执行「$label」吗？", fontSize = 14.sp, color = PoetryColors.Ink2) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingParentConfirm = null
+                        action()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                ) {
+                    Text("确认提交")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingParentConfirm = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     // 「忘记了」当场唤醒弹窗
     if (showForgotModal) {
         val rescuePlanDesc = when {
-            isMastered -> {
-                "不会剥夺已获得的「毕业勋章」！请先陪孩子照着全文再完整背 1 遍，随后系统自动安排保鲜抢救（+1天 → +3天 → +7天 → +15天），通过后自动恢复已毕业状态。"
+            isGraduated -> {
+                "不会剥夺已获得的「毕业勋章」！请先陪孩子照着全文再完整背 1 遍，随后系统自动安排明日(+1天)温柔唤醒确认，通过后立即恢复长周期。"
             }
             isRescue -> {
-                val nextResume = if (poem.resumeStage == 9) 6 else maxOf(4, (poem.resumeStage ?: 5) - 1)
-                val stepsDesc = if (poem.relearnSteps.isNotEmpty()) {
-                    poem.relearnSteps.joinToString(" → ") { "+${it}天" }
-                } else {
-                    "+1天"
-                }
-                "抢救过程中再次卡壳很正常！请陪孩子照着全文再完整背 1 遍，系统将重置回抢救第 1 步（$stepsDesc），通过后回归第 $nextResume/8 轮进一步稳固记忆。"
+                "唤醒过程中再次卡壳很正常！请陪孩子照着全文再完整背 1 遍，系统将平滑调低唤醒目标并安排明日(+1天)继续巩固。"
             }
-            poem.stage <= 3 -> {
-                "当前处于早期巩固阶段，已自动切回「全文跟读」。带孩子再完整背 1 遍后，明天将从第 1/8 轮重新打牢连背 3 天基础。"
+            st.subPhase == ActiveSubPhase.EARLY_1 || st.subPhase == ActiveSubPhase.EARLY_2 || st.stability < 4.0 -> {
+                "当前处于初生新芽地基阶段，已自动切回「全文跟读」。带孩子再完整背 1 遍后，明天将重新巩固。"
             }
             else -> {
-                val resume = when {
-                    poem.stage <= 4 -> 4
-                    poem.stage == 5 -> 5
-                    else -> 6
-                }
-                val stepsDesc = if (poem.stage <= 5) "+1天 → +3天" else "+1天 → +3天 → +7天"
-                "根据艾宾浩斯「重学节省效应」，不会把之前的努力清零！请先陪孩子照着全文再完整背 1 遍，随后系统自动安排纯天级抢救（$stepsDesc），通过后无缝回归第 $resume/8 轮！"
+                "根据记忆「重学节省效应」，不会把之前的努力清零！请先陪孩子照着全文再完整背 1 遍，随后系统自动安排明日(+1天)露珠唤醒，通过后直接恢复残余稳定性！"
             }
         }
 
@@ -517,7 +569,9 @@ fun ReciteScreen(
                 Button(
                     onClick = {
                         showForgotModal = false
-                        onSubmitReview(poem.id, ReviewRating.FORGOT, AssistMode.FULL.name, sessionWeakLines.toList())
+                        triggerWithParentLock("提交评价：忘记了（启动唤醒）") {
+                            onSubmitReview(poem.id, ReviewRating.FORGOT)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Rescue)
                 ) {

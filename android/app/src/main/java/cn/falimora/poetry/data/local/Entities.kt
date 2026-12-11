@@ -1,9 +1,9 @@
 package cn.falimora.poetry.data.local
 
-import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
+import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.PoemStatus
 import cn.falimora.poetry.core.algorithm.ScheduleState
 import com.google.gson.Gson
@@ -24,19 +24,21 @@ data class PoemEntity(
 
     val status: String = PoemStatus.LEARNING.name,
     val pausedPrevStatus: String? = null,
-    val stage: Int = 0,
-    val easeFactor: Double = 2.0,
+    val subPhase: String = ActiveSubPhase.NONE.name,
+    val difficulty: Double = 5.0,
+    val stability: Double = 0.0,
+    val recoveryTargetS: Double? = null,
     val startedAtMs: Long = System.currentTimeMillis(),
     val firstRecitedAtMs: Long? = null,
     val lastReviewedAtMs: Long? = null,
     val nextDueAtMs: Long? = null,
-    val masteredCheckCount: Int = 0,
+    val graduatedAtMs: Long? = null,
 
-    val relearnSteps: List<Int> = emptyList(),
-    val relearnStepIndex: Int = 0,
-    @ColumnInfo(defaultValue = "0")
-    val relearnFuzzyStreak: Int = 0,
-    val resumeStage: Int? = null,
+    val learningReadDays: Int = 0,
+    val learningReadCount: Int = 0,
+    val learningPeekCount: Int = 0,
+    val lastReadAtMs: Long? = null,
+
     val lapseStreak: Int = 0,
     val totalLapses: Int = 0,
     val isLeech: Boolean = false,
@@ -47,16 +49,18 @@ data class PoemEntity(
 ) {
     fun toScheduleState(): ScheduleState = ScheduleState(
         status = runCatching { PoemStatus.valueOf(status) }.getOrDefault(PoemStatus.LEARNING),
-        stage = stage,
-        easeFactor = easeFactor,
+        subPhase = runCatching { ActiveSubPhase.valueOf(subPhase) }.getOrDefault(ActiveSubPhase.NONE),
+        difficulty = difficulty,
+        stability = stability,
+        recoveryTargetS = recoveryTargetS,
         firstRecitedAtMs = firstRecitedAtMs,
         lastReviewedAtMs = lastReviewedAtMs,
         nextDueAtMs = nextDueAtMs,
-        relearnSteps = relearnSteps,
-        relearnStepIndex = relearnStepIndex,
-        relearnFuzzyStreak = relearnFuzzyStreak,
-        resumeStage = resumeStage,
-        masteredCheckCount = masteredCheckCount,
+        graduatedAtMs = graduatedAtMs,
+        learningReadDays = learningReadDays,
+        learningReadCount = learningReadCount,
+        learningPeekCount = learningPeekCount,
+        lastReadAtMs = lastReadAtMs,
         lapseStreak = lapseStreak,
         totalLapses = totalLapses,
         isLeech = isLeech
@@ -64,16 +68,18 @@ data class PoemEntity(
 
     fun withScheduleState(st: ScheduleState, nowMs: Long = System.currentTimeMillis()): PoemEntity = copy(
         status = st.status.name,
-        stage = st.stage,
-        easeFactor = st.easeFactor,
+        subPhase = st.subPhase.name,
+        difficulty = st.difficulty,
+        stability = st.stability,
+        recoveryTargetS = st.recoveryTargetS,
         firstRecitedAtMs = st.firstRecitedAtMs ?: firstRecitedAtMs,
         lastReviewedAtMs = st.lastReviewedAtMs,
         nextDueAtMs = st.nextDueAtMs,
-        masteredCheckCount = st.masteredCheckCount,
-        relearnSteps = st.relearnSteps,
-        relearnStepIndex = st.relearnStepIndex,
-        relearnFuzzyStreak = st.relearnFuzzyStreak,
-        resumeStage = st.resumeStage,
+        graduatedAtMs = st.graduatedAtMs ?: graduatedAtMs,
+        learningReadDays = st.learningReadDays,
+        learningReadCount = st.learningReadCount,
+        learningPeekCount = st.learningPeekCount,
+        lastReadAtMs = st.lastReadAtMs ?: lastReadAtMs,
         lapseStreak = st.lapseStreak,
         totalLapses = st.totalLapses,
         isLeech = st.isLeech,
@@ -90,6 +96,10 @@ data class ReviewLogEntity(
     val rating: String,
     val reviewedAtMs: Long,
     val assistMode: String? = null,
+    val peekCount: Int = 0,
+    val effectiveRating: String? = null,
+    val cfgSnapshotJson: String? = null,
+    val starsAwarded: Int = 0,
     val weakLineIndices: List<Int> = emptyList(),
     val beforeSnapshotJson: String,
     val afterSnapshotJson: String,
@@ -106,8 +116,8 @@ data class AppSettingsEntity(
     val lastActiveYmd: String? = null,
     val dailyReviewCap: Int = 6,
     val dayCutoffHour: Int = 4,
-    val spotCheckFirstDays: Int = 120,
-    val spotCheckLaterDays: Int = 180,
+    val targetRetention: Double = 0.93,
+    val maxIntervalDays: Int = 180,
     val showPinyinByDefault: Boolean = true,
     val parentLockEnabled: Boolean = false,
     val ttsSpeed: Float = 0.85f,

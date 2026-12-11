@@ -32,8 +32,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.falimora.poetry.core.algorithm.EbbinghausScheduler
+import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.PoemStatus
+import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.ui.DuePoemItem
 import cn.falimora.poetry.ui.PoetryUiState
 import cn.falimora.poetry.ui.theme.PoetryColors
@@ -44,6 +45,7 @@ import java.util.Locale
 fun HomeScreen(
     uiState: PoetryUiState,
     onOpenRecite: (String) -> Unit,
+    onReadPractice: (String) -> Unit,
     onGoEditor: () -> Unit
 ) {
     val settings = uiState.settings
@@ -96,8 +98,9 @@ fun HomeScreen(
                         color = PoetryColors.Ink
                     )
                     Spacer(modifier = Modifier.height(3.dp))
+                    val modeText = if (settings.targetRetention >= 0.92) "稳固模式（93%）" else "轻松模式（90%）"
                     Text(
-                        text = "纯自然日 8 轮记忆曲线 · 抢救加固置顶 · 逾期自动动态顺延",
+                        text = "诗芽智能记忆节奏 · $modeText · 唤醒置顶",
                         fontSize = 13.sp,
                         color = PoetryColors.Ink2
                     )
@@ -214,7 +217,23 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("当前初学主线", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                        Text("首次独立背出后启动 8 轮艾宾浩斯计划", fontSize = 12.sp, color = PoetryColors.Ink3)
+                        Text("脱稿独立背出后开启智能记忆曲线", fontSize = 12.sp, color = PoetryColors.Ink3)
+                    }
+                    if (uiState.avgNext3Days >= cap * 0.85) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(PoetryColors.WarnSoft)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "💡 近 3 天待复习较满（日均约 ${String.format("%.1f", uiState.avgNext3Days)} 首），建议先巩固老诗再开新诗",
+                                fontSize = 12.sp,
+                                color = Color(0xFF9C5809)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     if (uiState.learningPoems.isEmpty()) {
@@ -230,7 +249,7 @@ fun HomeScreen(
                         }
                     } else {
                         val firstLearn = uiState.learningPoems.first()
-                        val learnDays = EbbinghausScheduler.diffNaturalDays(firstLearn.startedAtMs, System.currentTimeMillis()) + 1
+                        val learnDays = maxOf(firstLearn.learningReadDays, PoetryScheduler.diffNaturalDays(firstLearn.startedAtMs, System.currentTimeMillis()) + 1)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -241,10 +260,10 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(firstLearn.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                                    StatusTag("初学第 $learnDays 天", PoetryColors.WarnSoft, Color(0xFFB86B11))
+                                    StatusTag("🌱 已读 $learnDays 天 · ${firstLearn.learningReadCount} 遍", PoetryColors.WarnSoft, Color(0xFFB86B11))
                                 }
                                 Text(
                                     text = "${firstLearn.dynasty.orEmpty()} · ${firstLearn.author.orEmpty()}（另有 ${uiState.learningPoems.size - 1} 首初学中）",
@@ -252,11 +271,16 @@ fun HomeScreen(
                                     color = PoetryColors.Ink2
                                 )
                             }
-                            Button(
-                                onClick = { onOpenRecite(firstLearn.id) },
-                                colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Warn)
-                            ) {
-                                Text("跟读 / 通关", fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { onReadPractice(firstLearn.id) }) {
+                                    Text("今日已熟读")
+                                }
+                                Button(
+                                    onClick = { onOpenRecite(firstLearn.id) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Warn)
+                                ) {
+                                    Text("跟读 / 通关", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -325,7 +349,10 @@ fun HomeScreen(
                 }
 
                 // 成长印章小卡
-                val masteredCount = uiState.poems.count { it.status == PoemStatus.MASTERED.name }
+                val graduatedCount = uiState.poems.count { it.graduatedAtMs != null }
+                val recoveringCount = uiState.poems.count {
+                    it.status == PoemStatus.ACTIVE.name && it.subPhase == ActiveSubPhase.RECOVER.name
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -338,8 +365,8 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MiniBadge("🌱", "已加入", "${uiState.poems.size}/155", Modifier.weight(1f))
-                        MiniBadge("🏆", "百日毕业", "$masteredCount 首", Modifier.weight(1f))
-                        MiniBadge("🛡️", "抢救中", "${uiState.poems.count { it.status == PoemStatus.RELEARNING.name }} 首", Modifier.weight(1f))
+                        MiniBadge("🍎", "硕果毕业", "$graduatedCount 首", Modifier.weight(1f))
+                        MiniBadge("💧", "露珠唤醒", "$recoveringCount 首", Modifier.weight(1f))
                     }
                 }
 
@@ -378,21 +405,23 @@ private fun HeroStatPill(value: String, label: String, valueColor: Color) {
 @Composable
 private fun DueTaskCard(item: DuePoemItem, onStart: () -> Unit) {
     val p = item.poem
-    val isRescue = p.status == PoemStatus.RELEARNING.name
-    val isMastered = p.status == PoemStatus.MASTERED.name
+    val st = p.toScheduleState()
+    val growth = PoetryScheduler.deriveGrowthTier(st)
+    val isRescue = st.subPhase == ActiveSubPhase.RECOVER
+    val isGraduated = st.graduatedAtMs != null
     val bgColor = when {
         isRescue -> Color(0xFFFFF7F5)
-        isMastered -> Color(0xFFF4FBF6)
+        isGraduated -> Color(0xFFF4FBF6)
         else -> PoetryColors.PaperBg
     }
     val borderColor = when {
         isRescue -> Color(0xFFF2C5BC)
-        isMastered -> Color(0xFFBFE6CC)
+        isGraduated -> Color(0xFFBFE6CC)
         else -> PoetryColors.BorderSoft
     }
     val accentColor = when {
         isRescue -> PoetryColors.Rescue
-        isMastered -> PoetryColors.Success
+        isGraduated -> PoetryColors.Success
         else -> PoetryColors.Primary
     }
 
@@ -411,12 +440,12 @@ private fun DueTaskCard(item: DuePoemItem, onStart: () -> Unit) {
                 Text(p.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
                 when {
                     isRescue -> StatusTag(
-                        "🛡️ 抢救第 ${p.relearnStepIndex + 1}/${p.relearnSteps.size.coerceAtLeast(1)} 步",
+                        "💧 露珠唤醒",
                         PoetryColors.RescueSoft,
                         PoetryColors.Rescue
                     )
-                    isMastered -> StatusTag("🏆 荣誉抽查", PoetryColors.SuccessSoft, PoetryColors.Success)
-                    else -> StatusTag("第 ${p.stage}/8 轮", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
+                    isGraduated -> StatusTag("🍎 勋章保鲜", PoetryColors.SuccessSoft, PoetryColors.Success)
+                    else -> StatusTag("${growth.icon} ${growth.label}", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
                 }
                 if (item.overdueDays > 0) {
                     StatusTag("超期 ${item.overdueDays} 天", PoetryColors.WarnSoft, Color(0xFFB86B11))
@@ -426,9 +455,9 @@ private fun DueTaskCard(item: DuePoemItem, onStart: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = when {
-                        isRescue -> if (p.resumeStage == 9) "回归目标：已毕业" else "回归目标：第 ${p.resumeStage ?: 6}/8 轮"
-                        isMastered -> "毕业保鲜抽查 · 第 ${p.masteredCheckCount + 1} 次"
-                        else -> EbbinghausScheduler.getStageName(p.stage)
+                        isRescue -> "唤醒确认后恢复 ${String.format("%.1f", st.recoveryTargetS ?: 3.0)} 天周期"
+                        isGraduated -> "已获毕业勋章 · 稳定性 ${String.format("%.0f", st.stability)} 天"
+                        else -> "Lv.${growth.tier} · 稳定性 ${String.format("%.1f", st.stability)} 天"
                     },
                     fontSize = 12.sp,
                     color = PoetryColors.Ink2
@@ -458,8 +487,8 @@ private fun DueTaskCard(item: DuePoemItem, onStart: () -> Unit) {
         ) {
             Text(
                 when {
-                    isRescue -> "去加固"
-                    isMastered -> "荣誉抽查"
+                    isRescue -> "去唤醒"
+                    isGraduated -> "荣誉抽查"
                     else -> "开始背诵"
                 },
                 fontWeight = FontWeight.Bold,

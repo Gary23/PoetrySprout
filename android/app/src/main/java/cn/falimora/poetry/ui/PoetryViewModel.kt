@@ -3,10 +3,12 @@ package cn.falimora.poetry.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AlgoConfig
-import cn.falimora.poetry.core.algorithm.EbbinghausScheduler
+import cn.falimora.poetry.core.algorithm.AssistMode
 import cn.falimora.poetry.core.algorithm.ForecastDay
 import cn.falimora.poetry.core.algorithm.PoemStatus
+import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.core.algorithm.ReviewRating
 import cn.falimora.poetry.core.tts.PoemTtsPlayer
 import cn.falimora.poetry.data.local.AppSettingsEntity
@@ -37,6 +39,16 @@ data class DuePoemItem(
     val overdueDays: Int
 )
 
+data class ReciteSessionState(
+    val poemId: String? = null,
+    val assistMode: AssistMode = AssistMode.BLIND,
+    val revealedChars: Set<Pair<Int, Int>> = emptySet(),
+    val sessionWeakLines: Set<Int> = emptySet(),
+    val enteredAtMs: Long = 0L
+) {
+    val peekCount: Int get() = revealedChars.size
+}
+
 data class PoetryUiState(
     val poems: List<PoemEntity> = emptyList(),
     val duePoems: List<DuePoemItem> = emptyList(),
@@ -44,10 +56,12 @@ data class PoetryUiState(
     val overflowDueCount: Int = 0,
     val learningPoems: List<PoemEntity> = emptyList(),
     val forecast7Days: List<ForecastDay> = emptyList(),
+    val avgNext3Days: Double = 0.0,
     val validLogs: List<ReviewLogEntity> = emptyList(),
     val settings: AppSettingsEntity = AppSettingsEntity(),
     val todayCompletedCount: Int = 0,
-    val todayReviewCount: Int = 0
+    val todayReviewCount: Int = 0,
+    val remainingQuota: Int = 6
 )
 
 data class ToastEvent(
@@ -66,6 +80,9 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _activeRecitePoemId = MutableStateFlow<String?>(null)
     val activeRecitePoemId: StateFlow<String?> = _activeRecitePoemId.asStateFlow()
+
+    private val _reciteSession = MutableStateFlow(ReciteSessionState())
+    val reciteSession: StateFlow<ReciteSessionState> = _reciteSession.asStateFlow()
 
     private val _speakingLineIndex = MutableStateFlow(-1)
     val speakingLineIndex: StateFlow<Int> = _speakingLineIndex.asStateFlow()
@@ -87,32 +104,42 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val cfg = AlgoConfig(
             dayCutoffHour = settings.dayCutoffHour,
-            spotCheckFirstDays = settings.spotCheckFirstDays,
-            spotCheckLaterDays = settings.spotCheckLaterDays
+            targetRetention = settings.targetRetention,
+            maxIntervalDays = settings.maxIntervalDays
         )
         val due = poems.mapNotNull { p ->
             val st = p.toScheduleState()
-            if (!EbbinghausScheduler.isDueToday(st, now, cfg)) return@mapNotNull null
+            if (!PoetryScheduler.isDueToday(st, now, cfg)) return@mapNotNull null
             val overdue = st.nextDueAtMs?.let {
-                maxOf(0, EbbinghausScheduler.diffNaturalDays(it, now, cfg.dayCutoffHour))
+                maxOf(0, PoetryScheduler.diffNaturalDays(it, now, cfg.dayCutoffHour))
             } ?: 0
             DuePoemItem(
                 poem = p,
-                retentionPercent = EbbinghausScheduler.estimateRetentionPercent(st, now, cfg),
-                priorityScore = EbbinghausScheduler.computePriorityScore(st, now, cfg),
+                retentionPercent = PoetryScheduler.estimateRetentionPercent(st, now, cfg),
+                priorityScore = PoetryScheduler.computePriorityScore(st, now, cfg),
                 overdueDays = overdue
             )
         }.sortedByDescending { it.priorityScore }
 
         val learning = poems.filter { it.status == PoemStatus.LEARNING.name }
-        val forecast = EbbinghausScheduler.buildForecast(poems.map { it.toScheduleState() }, 7, now, cfg)
-        val todayDate = EbbinghausScheduler.toLogicalDate(now, cfg.dayCutoffHour)
+        val forecast = PoetryScheduler.buildForecast(poems.map { it.toScheduleState() }, 7, now, cfg)
+        val avg3 = if (forecast.size >= 3) {
+            (forecast[0].count + forecast[1].count + forecast[2].count) / 3.0
+        } else 0.0
+
+        val todayDate = PoetryScheduler.toLogicalDate(now, cfg.dayCutoffHour)
         val todayLogs = logs.filter {
-            EbbinghausScheduler.toLogicalDate(it.reviewedAtMs, cfg.dayCutoffHour) == todayDate
+            PoetryScheduler.toLogicalDate(it.reviewedAtMs, cfg.dayCutoffHour) == todayDate
         }
         val doneToday = todayLogs.size
-        val todayReviewCount = todayLogs.count { it.rating != ReviewRating.FIRST_RECITED.name }
-        val remainingQuota = EbbinghausScheduler.remainingReviewQuota(settings.dailyReviewCap, todayReviewCount)
+        val formalRatings = setOf(
+            ReviewRating.PERFECT.name,
+            ReviewRating.GOOD.name,
+            ReviewRating.FUZZY.name,
+            ReviewRating.FORGOT.name
+        )
+        val todayReviewCount = todayLogs.filter { it.rating in formalRatings }.map { it.poemId }.distinct().size
+        val remainingQuota = PoetryScheduler.remainingReviewQuota(settings.dailyReviewCap, todayReviewCount)
         val visibleDue = due.take(remainingQuota)
         val overflowDue = (due.size - visibleDue.size).coerceAtLeast(0)
 
@@ -123,10 +150,12 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
             overflowDueCount = overflowDue,
             learningPoems = learning,
             forecast7Days = forecast,
+            avgNext3Days = avg3,
             validLogs = logs,
             settings = settings,
             todayCompletedCount = doneToday,
-            todayReviewCount = todayReviewCount
+            todayReviewCount = todayReviewCount,
+            remainingQuota = remainingQuota
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PoetryUiState())
 
@@ -142,11 +171,42 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         _currentTab.value = tab
     }
 
-    fun openRecite(poemId: String) {
+    fun openRecite(poemId: String, initialAssistMode: AssistMode? = null) {
         ttsPlayer.stop()
         _speakingLineIndex.value = -1
         _activeRecitePoemId.value = poemId
+        val poem = uiState.value.poems.find { it.id == poemId }
+        val defaultMode = initialAssistMode ?: if (poem?.status == PoemStatus.LEARNING.name) {
+            AssistMode.FULL
+        } else {
+            AssistMode.BLIND
+        }
+        _reciteSession.value = ReciteSessionState(
+            poemId = poemId,
+            assistMode = defaultMode,
+            revealedChars = emptySet(),
+            sessionWeakLines = poem?.weakLineIndices?.toSet() ?: emptySet(),
+            enteredAtMs = System.currentTimeMillis()
+        )
         _currentTab.value = AppTab.RECITE
+    }
+
+    /** 切换辅助模式时不清空 revealedChars，确保偷看门控防绕过 */
+    fun setAssistMode(mode: AssistMode) {
+        _reciteSession.value = _reciteSession.value.copy(assistMode = mode)
+    }
+
+    fun toggleRevealChar(lineIdx: Int, charIdx: Int) {
+        val curr = _reciteSession.value.revealedChars
+        val key = lineIdx to charIdx
+        val next = if (key in curr) curr - key else curr + key
+        _reciteSession.value = _reciteSession.value.copy(revealedChars = next)
+    }
+
+    fun toggleSessionWeakLine(lineIdx: Int) {
+        val curr = _reciteSession.value.sessionWeakLines
+        val next = if (lineIdx in curr) curr - lineIdx else curr + lineIdx
+        _reciteSession.value = _reciteSession.value.copy(sessionWeakLines = next)
     }
 
     fun clearToast() {
@@ -157,7 +217,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val poem = repository.importPresetPoem(preset)
             _toast.value = ToastEvent("✨ 已将《${poem.title}》加入初学")
-            if (openImmediately) openRecite(poem.id)
+            if (openImmediately) openRecite(poem.id, AssistMode.FULL)
         }
     }
 
@@ -173,34 +233,60 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val poem = repository.createCustomPoem(title, dynasty, author, lines, pinyinLines, translation, tags)
             _toast.value = ToastEvent("✨ 《${poem.title}》录入成功，快去初学吧！")
-            openRecite(poem.id)
+            openRecite(poem.id, AssistMode.FULL)
+        }
+    }
+
+    fun recordReadPractice(poemId: String) {
+        viewModelScope.launch {
+            val sess = _reciteSession.value
+            val updated = repository.recordReadPractice(
+                poemId = poemId,
+                peekCount = sess.peekCount,
+                assistMode = sess.assistMode.name
+            ) ?: return@launch
+            _toast.value = ToastEvent(
+                "🌱 已记录《${updated.title}》今日熟读（累计 ${updated.learningReadDays} 天）(+1⭐)",
+                undoPoemId = updated.id
+            )
         }
     }
 
     fun markFirstRecited(poemId: String) {
         viewModelScope.launch {
-            val updated = repository.markFirstRecited(poemId) ?: return@launch
+            val sess = _reciteSession.value
+            val updated = repository.markFirstRecited(
+                poemId = poemId,
+                assistMode = sess.assistMode.name,
+                peekCount = sess.peekCount
+            ) ?: return@launch
             _toast.value = ToastEvent(
-                "🎉 《${updated.title}》首次背出！明日进入第 1/8 轮次日巩固 (+5⭐)",
+                "🎉 《${updated.title}》首次背出！明日开启初生新芽巩固 (+5⭐)",
                 undoPoemId = updated.id
             )
             _currentTab.value = AppTab.HOME
         }
     }
 
-    fun submitReview(poemId: String, rating: ReviewRating, assistMode: String, weakLines: List<Int>) {
+    fun submitReview(poemId: String, rating: ReviewRating, weakLines: List<Int>? = null) {
         viewModelScope.launch {
-            val prevPoem = uiState.value.poems.find { it.id == poemId }
-            val updated = repository.submitReview(poemId, rating, assistMode, weakLines) ?: return@launch
-            val escalatedDoubleFuzzy = rating == ReviewRating.FUZZY &&
-                prevPoem?.status == PoemStatus.RELEARNING.name &&
-                prevPoem.relearnFuzzyStreak >= 1
+            val sess = _reciteSession.value
+            val eff = PoetryScheduler.resolveEffectiveRating(rating, sess.assistMode, sess.peekCount)
+            val updated = repository.submitReview(
+                poemId = poemId,
+                rating = rating,
+                assistMode = sess.assistMode.name,
+                peekCount = sess.peekCount,
+                weakLines = weakLines ?: sess.sessionWeakLines.toList()
+            ) ?: return@launch
+
+            val wasGated = rating != eff
             val msg = when {
-                escalatedDoubleFuzzy -> "🛡️ 抢救中连续两次模糊，已为《${updated.title}》重置回抢救第 1 步加固"
-                rating == ReviewRating.PERFECT -> "🌟 《${updated.title}》脱口而出！已顺延至下一轮"
-                rating == ReviewRating.GOOD -> "👍 《${updated.title}》打卡通过！继续保持"
-                rating == ReviewRating.FUZZY -> "🤔 已为《${updated.title}》安排明天轻度巩固，不会清零哦"
-                rating == ReviewRating.FORGOT -> "🛡️ 已启动《${updated.title}》纯天级抢救计划，明天优先巩固"
+                wasGated -> "💧 使用提示/偷看字格，已温柔安排《${updated.title}》明日盲背确认"
+                eff == ReviewRating.PERFECT -> "🌟 《${updated.title}》脱口而出！记忆更稳固啦"
+                eff == ReviewRating.GOOD -> "👍 《${updated.title}》打卡通过！继续保持"
+                eff == ReviewRating.FUZZY -> "💧 已为《${updated.title}》安排明天露珠唤醒巩固"
+                eff == ReviewRating.FORGOT -> "🛡️ 已为《${updated.title}》开启温柔唤醒，明天优先复习"
                 else -> "打卡完成"
             }
             _toast.value = ToastEvent(msg, undoPoemId = updated.id)
