@@ -1,0 +1,20 @@
+# 叠加编排文件：在现有阿里云 /opt/app 的 docker-compose.yml 基础上新增独立 poetry-api 容器
+# 使用方式：
+#   cd /opt/app && docker compose -f docker-compose.yml -f docker-compose.poetry.yml up -d --build
+services:
+  poetry-api:
+    build:
+      context: ./poetry-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env.poetry
+    expose:
+      - "3001"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

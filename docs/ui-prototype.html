@@ -1,0 +1,1829 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>诗芽 PoetrySprout · 安卓平板横屏 UI 交互设计稿</title>
+<style>
+:root{
+  --paper:#FAF6EE;
+  --card:#FFFDF9;
+  --card-soft:#F5EFE3;
+  --line:#E7DFCF;
+  --line-soft:#EFE8DA;
+  --ink:#2A2C2E;
+  --ink2:#5A6066;
+  --ink3:#8B9196;
+  --pinyin:#4F6F69;
+  --primary:#2D8A7B;
+  --primary-dark:#226E62;
+  --primary-soft:#E6F4F1;
+  --ok:#389E5C;
+  --ok-soft:#E9F7EE;
+  --warn:#E08E26;
+  --warn-soft:#FDF3E2;
+  --rescue:#D95B43;
+  --rescue-soft:#FDECE8;
+  --purple:#6E62B8;
+  --purple-soft:#F0EEFA;
+  --shadow:0 4px 16px rgba(74,60,38,0.06);
+  --shadow-lg:0 12px 32px rgba(42,35,24,0.12);
+  --r-lg:20px;
+  --r-md:14px;
+  --r-sm:10px;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{
+  background:radial-gradient(circle at 20% 10%, #2d3538 0%, #1b2022 100%);
+  min-height:100vh;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  padding:20px 16px 28px;
+  font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,sans-serif;
+  color:var(--ink);
+}
+
+/* 顶部画板说明栏 */
+.board-header{
+  width:100%;
+  max-width:1280px;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  color:#dce3e2;
+  margin-bottom:12px;
+  font-size:13px;
+  gap:12px;
+  flex-wrap:wrap;
+}
+.board-header .title{display:flex;align-items:center;gap:10px;font-weight:600;color:#fff;font-size:15px}
+.board-header .pill{
+  background:rgba(45,138,123,0.22);
+  border:1px solid rgba(45,138,123,0.45);
+  color:#9be7d9;
+  padding:3px 10px;
+  border-radius:999px;
+  font-size:12px;
+}
+.board-tips{display:flex;gap:16px;color:#aeb9b8;font-size:12px}
+
+/* 安卓平板横屏外框 */
+.tablet-frame{
+  width:100%;
+  max-width:1280px;
+  aspect-ratio:16 / 10;
+  min-height:740px;
+  background:#15181a;
+  border-radius:30px;
+  padding:14px;
+  box-shadow:0 28px 70px rgba(0,0,0,0.52), inset 0 0 0 1px rgba(255,255,255,0.12);
+  display:flex;
+  flex-direction:column;
+  position:relative;
+}
+.tablet-screen{
+  flex:1;
+  background:var(--paper);
+  border-radius:20px;
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
+  position:relative;
+}
+
+/* Android 状态栏 */
+.status-bar{
+  height:28px;
+  background:#F3ECE0;
+  border-bottom:1px solid var(--line-soft);
+  padding:0 20px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  font-size:11px;
+  color:var(--ink2);
+  flex:none;
+}
+.status-left,.status-right{display:flex;align-items:center;gap:12px}
+.lock-tag{
+  background:var(--primary-soft);
+  color:var(--primary);
+  padding:1px 8px;
+  border-radius:999px;
+  font-weight:600;
+  font-size:10px;
+}
+
+/* 应用主体：左侧导航轨 + 右侧内容视口 */
+.app-body{
+  flex:1;
+  display:flex;
+  min-height:0;
+  overflow:hidden;
+}
+
+/* 左侧导航轨 (96px) */
+.nav-rail{
+  width:96px;
+  background:#F4EDE1;
+  border-right:1px solid var(--line);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  padding:16px 8px 14px;
+  gap:8px;
+  flex:none;
+}
+.brand-logo{
+  width:52px;height:52px;
+  border-radius:16px;
+  background:linear-gradient(145deg,#359E8D,#237366);
+  color:#fff;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  box-shadow:0 6px 14px rgba(45,138,123,0.28);
+  margin-bottom:8px;
+}
+.brand-logo span{font-size:20px;line-height:1}
+.brand-logo small{font-size:10px;margin-top:2px;letter-spacing:1px;opacity:.92}
+
+.nav-item{
+  width:78px;
+  height:66px;
+  border-radius:16px;
+  border:0;
+  background:transparent;
+  color:var(--ink2);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  cursor:pointer;
+  transition:.18s;
+  font-family:inherit;
+  position:relative;
+}
+.nav-item:hover{background:rgba(45,138,123,0.08)}
+.nav-item.active{
+  background:var(--primary);
+  color:#fff;
+  box-shadow:0 6px 14px rgba(45,138,123,0.26);
+}
+.nav-item .ico{font-size:21px;line-height:1}
+.nav-item .lbl{font-size:12px;font-weight:600}
+.nav-badge{
+  position:absolute;top:6px;right:10px;
+  background:var(--rescue);color:#fff;
+  font-size:10px;font-weight:700;
+  min-width:18px;height:18px;padding:0 5px;
+  border-radius:999px;
+  display:flex;align-items:center;justify-content:center;
+  border:2px solid #F4EDE1;
+}
+.nav-item.active .nav-badge{border-color:var(--primary)}
+.nav-spacer{flex:1}
+.sync-pill{
+  width:78px;
+  padding:8px 6px;
+  border-radius:12px;
+  background:var(--card);
+  border:1px solid var(--line);
+  text-align:center;
+  font-size:10px;
+  color:var(--ink2);
+  cursor:pointer;
+}
+.sync-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:4px}
+
+/* 右侧页面容器 */
+.viewport{
+  flex:1;
+  min-width:0;
+  overflow-y:auto;
+  padding:20px 24px;
+  position:relative;
+}
+.screen{display:none;height:100%}
+.screen.active{display:flex;flex-direction:column;gap:16px}
+
+/* 通用卡片与排版 */
+.card{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:var(--r-lg);
+  padding:18px 20px;
+  box-shadow:var(--shadow);
+}
+.sec-title{
+  display:flex;align-items:center;justify-content:space-between;
+  margin-bottom:12px;
+}
+.sec-title h3{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
+.sec-title .sub{font-size:12px;color:var(--ink3)}
+.dot-bar{width:5px;height:16px;border-radius:3px;background:var(--primary);display:inline-block}
+
+/* 按钮体系 */
+.btn{
+  border:1px solid var(--line);
+  background:var(--card);
+  color:var(--ink);
+  padding:10px 16px;
+  border-radius:12px;
+  font-size:14px;
+  font-weight:600;
+  cursor:pointer;
+  transition:.16s;
+  font-family:inherit;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+}
+.btn:hover{border-color:var(--primary);background:var(--primary-soft)}
+.btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn-primary:hover{background:var(--primary-dark);border-color:var(--primary-dark)}
+.btn-rescue{background:var(--rescue);border-color:var(--rescue);color:#fff}
+.btn-rescue:hover{background:#c14b34}
+.btn-warn{background:var(--warn-soft);border-color:#efc88f;color:#a86411}
+.btn-soft{background:var(--primary-soft);border-color:transparent;color:var(--primary-dark)}
+.btn-sm{padding:6px 12px;font-size:12px;border-radius:10px}
+
+.chip{
+  display:inline-flex;align-items:center;gap:4px;
+  padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;
+}
+.chip-rescue{background:var(--rescue-soft);color:var(--rescue)}
+.chip-warn{background:var(--warn-soft);color:#b86b11}
+.chip-primary{background:var(--primary-soft);color:var(--primary-dark)}
+.chip-ok{background:var(--ok-soft);color:var(--ok)}
+.chip-purple{background:var(--purple-soft);color:var(--purple)}
+
+/* ========== 页面1：今日背诵首页 ========== */
+.hero-banner{
+  background:linear-gradient(125deg,#E7F5F2 0%,#FAF3E3 60%,#F9EBD9 100%);
+  border:1px solid #DCEBE7;
+  border-radius:var(--r-lg);
+  padding:16px 22px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:18px;
+}
+.hero-left{display:flex;align-items:center;gap:16px}
+.avatar{
+  width:56px;height:56px;border-radius:18px;
+  background:linear-gradient(135deg,#F8C56C,#E08E26);
+  display:flex;align-items:center;justify-content:center;
+  font-size:28px;box-shadow:0 6px 14px rgba(224,142,38,0.26);
+}
+.hero-title{font-size:21px;font-weight:700;margin-bottom:4px}
+.hero-sub{font-size:13px;color:var(--ink2)}
+.hero-stats{display:flex;align-items:center;gap:18px}
+.stat-pill{
+  background:rgba(255,253,249,0.85);
+  border:1px solid var(--line);
+  border-radius:14px;
+  padding:8px 14px;
+  display:flex;align-items:center;gap:10px;
+}
+.stat-pill b{font-size:20px;display:block;line-height:1.1}
+.stat-pill span{font-size:11px;color:var(--ink3)}
+
+.dash-grid{
+  flex:1;
+  display:grid;
+  grid-template-columns:1.58fr 1fr;
+  gap:18px;
+  min-height:0;
+}
+.col-stack{display:flex;flex-direction:column;gap:14px;min-height:0}
+
+.task-card{
+  display:flex;
+  align-items:center;
+  gap:14px;
+  padding:13px 15px;
+  border-radius:16px;
+  border:1px solid var(--line);
+  background:var(--card);
+  margin-bottom:10px;
+  transition:.16s;
+  position:relative;
+  overflow:hidden;
+}
+.task-card:last-child{margin-bottom:0}
+.task-card:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(45,138,123,0.1)}
+.task-card.is-rescue{
+  background:linear-gradient(90deg,#FFF6F4 0%,#FFFDF9 35%);
+  border-color:#F2C5BC;
+}
+.task-card::before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:5px;
+  background:var(--primary);
+}
+.task-card.is-rescue::before{background:var(--rescue)}
+.task-card.is-learn::before{background:var(--warn)}
+
+.task-info{flex:1;min-width:0}
+.task-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.task-name{font-size:17px;font-weight:700}
+.task-author{font-size:12px;color:var(--ink3)}
+.task-meta{font-size:12px;color:var(--ink2);display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+
+.ret-bar{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--ink3)}
+.ret-track{width:68px;height:6px;border-radius:4px;background:var(--line-soft);overflow:hidden}
+.ret-fill{height:100%;border-radius:4px;background:var(--primary)}
+.ret-fill.low{background:var(--rescue)}
+.ret-fill.mid{background:var(--warn)}
+
+/* 未来7天柱状图 */
+.forecast-bars{
+  display:grid;
+  grid-template-columns:repeat(7,1fr);
+  gap:8px;
+  align-items:end;
+  height:122px;
+  padding-top:14px;
+}
+.f-col{display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+.f-num{font-size:12px;font-weight:700;color:var(--ink2)}
+.f-bar{width:28px;border-radius:8px 8px 4px 4px;background:#C8E4DF;transition:.25s}
+.f-col.today .f-bar{background:var(--primary)}
+.f-col.heavy .f-bar{background:var(--warn)}
+.f-lbl{font-size:11px;color:var(--ink3)}
+
+.badge-shelf{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.mini-badge{
+  background:var(--paper);
+  border:1px solid var(--line-soft);
+  border-radius:14px;
+  padding:10px 8px;
+  text-align:center;
+}
+.mini-badge .em{font-size:24px;margin-bottom:4px}
+.mini-badge b{display:block;font-size:12px}
+.mini-badge span{font-size:10px;color:var(--ink3)}
+
+/* ========== 页面2：沉浸式背诵舞台 ========== */
+.recite-layout{
+  flex:1;
+  display:grid;
+  grid-template-columns:1.95fr 1fr;
+  gap:18px;
+  min-height:0;
+}
+.scroll-stage{
+  background:linear-gradient(180deg,#FFFDF7 0%,#FAF3E6 100%);
+  border:2px solid #E5D9C3;
+  border-radius:24px;
+  padding:18px 24px;
+  display:flex;
+  flex-direction:column;
+  box-shadow:var(--shadow);
+  position:relative;
+}
+.stage-topbar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding-bottom:12px;
+  border-bottom:1px dashed #E2D6C1;
+}
+.stage-poem-area{
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  padding:10px 8px;
+  text-align:center;
+}
+.stage-poem-title{
+  font-family:"KaiTi","STKaiti","Kaiti SC","Songti SC",serif;
+  font-size:32px;
+  font-weight:700;
+  letter-spacing:4px;
+  margin-bottom:4px;
+}
+.stage-poem-author{
+  font-size:15px;
+  color:var(--ink2);
+  margin-bottom:22px;
+}
+.poem-lines{
+  display:flex;
+  flex-direction:column;
+  gap:16px;
+  align-items:center;
+}
+.poem-line{
+  display:flex;
+  align-items:flex-end;
+  justify-content:center;
+  gap:6px;
+  padding:6px 14px;
+  border-radius:14px;
+  transition:.2s;
+  position:relative;
+}
+.poem-line.speaking{background:rgba(45,138,123,0.12)}
+.poem-line.weak-line{background:rgba(224,142,38,0.1);border:1px dashed rgba(224,142,38,0.45)}
+.weak-tag{
+  position:absolute;left:-64px;top:50%;transform:translateY(-50%);
+  font-size:10px;background:var(--warn-soft);color:#b86b11;
+  padding:2px 6px;border-radius:6px;font-weight:600;white-space:nowrap;
+}
+
+.char-cell{
+  display:inline-flex;
+  flex-direction:column;
+  align-items:center;
+  min-width:44px;
+  cursor:pointer;
+  user-select:none;
+}
+.char-cell.punct{min-width:18px;cursor:default}
+.char-py{
+  font-size:14px;
+  color:var(--pinyin);
+  height:20px;
+  line-height:20px;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  transition:.15s;
+}
+.hide-pinyin .char-py{opacity:0;height:6px}
+.char-hz{
+  font-family:"KaiTi","STKaiti","Kaiti SC","Songti SC",serif;
+  font-size:38px;
+  line-height:1.15;
+  width:46px;height:46px;
+  display:flex;align-items:center;justify-content:center;
+  border-radius:10px;
+  transition:.18s;
+}
+.char-cell.punct .char-hz{width:20px;font-size:32px;color:var(--ink3)}
+.char-cell.masked .char-py{opacity:0}
+.char-cell.masked .char-hz{
+  background:#EFE7D8;
+  border:1.5px dashed #CBBBA0;
+  color:transparent;
+}
+.char-cell.masked:hover .char-hz{background:#E7DCC8}
+.char-cell.revealed .char-hz{
+  background:var(--warn-soft);
+  color:#9c5809;
+  border:1.5px solid #ecc07c;
+}
+
+.mode-bar{
+  display:flex;
+  justify-content:center;
+  gap:8px;
+  padding-top:12px;
+  border-top:1px dashed #E2D6C1;
+}
+.mode-pill{
+  padding:8px 16px;
+  border-radius:999px;
+  border:1px solid var(--line);
+  background:var(--card);
+  color:var(--ink2);
+  font-size:13px;font-weight:600;
+  cursor:pointer;font-family:inherit;
+}
+.mode-pill.active{
+  background:var(--primary);border-color:var(--primary);color:#fff;
+}
+
+/* 右侧验收面板 */
+.eval-panel{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.stage-card{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:20px;
+  padding:15px 16px;
+}
+.stage-dots{
+  display:flex;gap:5px;margin-top:10px;
+}
+.s-dot{
+  flex:1;height:8px;border-radius:4px;background:var(--line-soft);
+}
+.s-dot.done{background:var(--ok)}
+.s-dot.now{background:var(--primary)}
+.s-dot.rescue{background:var(--rescue)}
+
+.rate-btn{
+  width:100%;
+  text-align:left;
+  padding:12px 15px;
+  border-radius:16px;
+  border:1.5px solid var(--line);
+  background:var(--card);
+  cursor:pointer;
+  display:flex;
+  align-items:center;
+  gap:12px;
+  transition:.16s;
+  font-family:inherit;
+}
+.rate-btn:hover{transform:translateX(2px)}
+.rate-btn .r-ico{
+  width:42px;height:42px;border-radius:12px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:21px;flex:none;
+}
+.rate-btn b{display:block;font-size:15px;color:var(--ink)}
+.rate-btn span{display:block;font-size:11px;color:var(--ink2);margin-top:2px}
+
+.rate-perfect{border-color:#BFE6CC;background:#F4FBF6}
+.rate-perfect .r-ico{background:var(--ok-soft)}
+.rate-perfect:hover{border-color:var(--ok)}
+
+.rate-good{border-color:#BFE2DC;background:#F3FAF8}
+.rate-good .r-ico{background:var(--primary-soft)}
+.rate-good:hover{border-color:var(--primary)}
+
+.rate-fuzzy{border-color:#F2D2A2;background:#FFF9EE}
+.rate-fuzzy .r-ico{background:var(--warn-soft)}
+.rate-fuzzy:hover{border-color:var(--warn)}
+
+.rate-forgot{border-color:#F2C4BB;background:#FFF5F3}
+.rate-forgot .r-ico{background:var(--rescue-soft)}
+.rate-forgot:hover{border-color:var(--rescue)}
+
+/* ========== 页面3：录入新诗 ========== */
+.editor-grid{
+  flex:1;
+  display:grid;
+  grid-template-columns:1fr 1.1fr;
+  gap:18px;
+  min-height:0;
+}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:12px;font-weight:700;color:var(--ink2);margin-bottom:5px}
+.field input,.field textarea,.field select{
+  width:100%;
+  border:1.5px solid var(--line);
+  border-radius:12px;
+  padding:9px 12px;
+  font-size:14px;
+  font-family:inherit;
+  background:#FFFDF9;
+  color:var(--ink);
+  outline:none;
+}
+.field input:focus,.field textarea:focus{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+.field-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+
+.preview-box{
+  background:linear-gradient(180deg,#FFFDF7 0%,#F9F2E4 100%);
+  border:2px solid #E5D9C3;
+  border-radius:20px;
+  padding:20px;
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+}
+.poly-char{
+  position:relative;
+  border-bottom:2px dotted var(--warn);
+}
+.poly-popover{
+  position:absolute;
+  top:-42px;left:50%;transform:translateX(-50%);
+  background:var(--ink);color:#fff;
+  padding:4px 6px;border-radius:10px;
+  display:flex;gap:4px;z-index:20;
+  box-shadow:0 8px 20px rgba(0,0,0,0.25);
+  white-space:nowrap;
+}
+.poly-opt{
+  background:transparent;border:0;color:#fff;
+  padding:3px 8px;border-radius:7px;font-size:12px;cursor:pointer;
+}
+.poly-opt:hover,.poly-opt.on{background:var(--primary)}
+
+/* ========== 页面4：诗词书架与艾宾浩斯曲线 ========== */
+.lib-grid{
+  flex:1;
+  display:grid;
+  grid-template-columns:0.86fr 1.24fr;
+  gap:18px;
+  min-height:0;
+}
+.filter-pills{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 12px}
+.f-pill{
+  padding:5px 11px;border-radius:999px;border:1px solid var(--line);
+  background:var(--card);color:var(--ink2);font-size:12px;font-weight:600;cursor:pointer;
+}
+.f-pill.active{background:var(--ink);border-color:var(--ink);color:#fff}
+.lib-list{display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:470px;padding-right:4px}
+.lib-item{
+  padding:11px 13px;border-radius:14px;border:1.5px solid var(--line-soft);
+  background:var(--paper);cursor:pointer;display:flex;justify-content:space-between;align-items:center;
+  transition:.15s;
+}
+.lib-item:hover{border-color:#C5DDD8}
+.lib-item.active{background:var(--primary-soft);border-color:var(--primary)}
+.timeline{display:flex;flex-direction:column;gap:8px;margin-top:10px;max-height:175px;overflow-y:auto}
+.tl-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 12px;border-radius:10px;background:var(--paper);font-size:12px;
+}
+
+/* ========== 页面5：成长统计与设置 ========== */
+.stats-grid{
+  flex:1;
+  display:grid;
+  grid-template-columns:1.18fr 1fr;
+  gap:18px;
+  min-height:0;
+}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.kpi{background:var(--paper);border:1px solid var(--line-soft);border-radius:14px;padding:12px;text-align:center}
+.kpi b{font-size:24px;display:block}
+.kpi span{font-size:11px;color:var(--ink3)}
+
+.heatmap{display:grid;grid-template-columns:repeat(15,1fr);gap:6px;margin-top:8px}
+.hm-cell{aspect-ratio:1;border-radius:6px;background:#EDE6D8}
+.hm-1{background:#CBE7E0}
+.hm-2{background:#82C7B9}
+.hm-3{background:#2D8A7B}
+.hm-4{background:#1F665B}
+
+.setting-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:11px 0;border-bottom:1px solid var(--line-soft);
+}
+.setting-row:last-child{border-bottom:0}
+.setting-row b{font-size:14px;display:block}
+.setting-row span{font-size:11px;color:var(--ink3)}
+
+.switch{
+  width:46px;height:26px;border-radius:999px;background:#D6CFC2;
+  position:relative;cursor:pointer;transition:.2s;flex:none;border:0;
+}
+.switch.on{background:var(--primary)}
+.switch::after{
+  content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;
+  border-radius:50%;background:#fff;transition:.2s;box-shadow:0 2px 4px rgba(0,0,0,0.18);
+}
+.switch.on::after{left:23px}
+
+/* 弹窗（忘记当场唤醒） */
+.modal-mask{
+  position:absolute;inset:0;
+  background:rgba(30,28,24,0.48);
+  display:none;align-items:center;justify-content:center;
+  z-index:50;padding:24px;
+}
+.modal-mask.show{display:flex}
+.modal-card{
+  width:100%;max-width:540px;
+  background:var(--card);
+  border-radius:24px;
+  padding:24px 26px;
+  box-shadow:var(--shadow-lg);
+  border:2px solid #F2C5BC;
+}
+
+/* Toast */
+.toast{
+  position:absolute;bottom:20px;left:50%;transform:translateX(-50%) translateY(16px);
+  background:#2A2C2E;color:#fff;padding:10px 18px;border-radius:14px;
+  font-size:13px;opacity:0;pointer-events:none;transition:.25s;z-index:60;
+  display:flex;align-items:center;gap:12px;box-shadow:0 10px 24px rgba(0,0,0,0.28);
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
+.toast button{
+  background:rgba(255,255,255,0.16);border:0;color:#9be7d9;
+  padding:4px 10px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;
+}
+</style>
+</head>
+<body>
+
+<div class="board-header">
+  <div class="title">
+    <span>诗芽 · PoetrySprout</span>
+    <span class="pill">Android 平板锁定横屏 1280×800</span>
+    <span class="pill">可交互 UI 设计稿</span>
+  </div>
+  <div class="board-tips">
+    <span>💡 点击左侧导航切换 5 大页面</span>
+    <span>🎯 在背诵页体验「4种遮字模式」与「忘记当场唤醒抢救」</span>
+    <span>🔤 在录诗页点击虚线多音字切换读音</span>
+  </div>
+</div>
+
+<div class="tablet-frame">
+  <div class="tablet-screen">
+    <!-- Android 平板状态栏 -->
+    <div class="status-bar">
+      <div class="status-left">
+        <b>19:40</b>
+        <span>12月10日 周四</span>
+        <span class="lock-tag">🔒 横屏已锁定 sensorLandscape</span>
+      </div>
+      <div class="status-right">
+        <span>☁️ poetry.falimora.cn</span>
+        <span>Wi-Fi</span>
+        <span>🔋 88%</span>
+      </div>
+    </div>
+
+    <div class="app-body">
+      <!-- 左侧常驻导航轨 -->
+      <nav class="nav-rail">
+        <div class="brand-logo">
+          <span>🌱</span>
+          <small>诗芽</small>
+        </div>
+
+        <button class="nav-item active" data-screen="home">
+          <span class="nav-badge" id="navDueBadge">3</span>
+          <span class="ico">📅</span>
+          <span class="lbl">今日背诵</span>
+        </button>
+        <button class="nav-item" data-screen="recite">
+          <span class="ico">📜</span>
+          <span class="lbl">背诵舞台</span>
+        </button>
+        <button class="nav-item" data-screen="editor">
+          <span class="ico">✍️</span>
+          <span class="lbl">录入新诗</span>
+        </button>
+        <button class="nav-item" data-screen="library">
+          <span class="ico">📚</span>
+          <span class="lbl">诗词书架</span>
+        </button>
+        <button class="nav-item" data-screen="stats">
+          <span class="ico">📈</span>
+          <span class="lbl">成长设置</span>
+        </button>
+
+        <div class="nav-spacer"></div>
+        <div class="sync-pill" id="syncBtn" title="点击模拟云端同步">
+          <div><span class="sync-dot"></span>已同步</div>
+          <div style="color:var(--ink3);margin-top:2px" id="syncTime">刚刚</div>
+        </div>
+      </nav>
+
+      <!-- 主内容视口 -->
+      <main class="viewport">
+
+        <!-- ========== 页面 1：今日背诵首页 ========== -->
+        <section class="screen active" id="screen-home">
+          <div class="hero-banner">
+            <div class="hero-left">
+              <div class="avatar">🐣</div>
+              <div>
+                <div class="hero-title" id="heroGreet">乐乐，今天还有 3 首小诗等你打卡！</div>
+                <div class="hero-sub">已优先排好「抢救加固」与「到期复习」，每天轻松 10 分钟，古诗牢牢记心间</div>
+              </div>
+            </div>
+            <div class="hero-stats">
+              <div class="stat-pill">
+                <svg width="42" height="42" viewBox="0 0 42 42">
+                  <circle cx="21" cy="21" r="17" fill="none" stroke="#DFEAE6" stroke-width="5"/>
+                  <circle id="heroRing" cx="21" cy="21" r="17" fill="none" stroke="#2D8A7B" stroke-width="5"
+                    stroke-dasharray="106.8" stroke-dashoffset="64" stroke-linecap="round" transform="rotate(-90 21 21)"/>
+                  <text id="heroRingTxt" x="21" y="25" text-anchor="middle" font-size="11" font-weight="700" fill="#2A2C2E">2/5</text>
+                </svg>
+                <div><b>今日进度</b><span>每日上限 6 首</span></div>
+              </div>
+              <div class="stat-pill">
+                <span style="font-size:22px">🔥</span>
+                <div><b style="color:var(--warn)">12 天</b><span>连续打卡</span></div>
+              </div>
+              <div class="stat-pill">
+                <span style="font-size:22px">⭐</span>
+                <div><b style="color:var(--primary)" id="starCount">86</b><span>诗芽星星</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dash-grid">
+            <!-- 左主栏 -->
+            <div class="col-stack">
+              <div class="card" style="flex:1;overflow-y:auto">
+                <div class="sec-title">
+                  <h3><span class="dot-bar"></span>今日必背复习（按遗忘风险排序）</h3>
+                  <span class="sub">抢救优先 · 逾期自动顺延</span>
+                </div>
+                <div id="homeDueList"></div>
+              </div>
+
+              <div class="card">
+                <div class="sec-title" style="margin-bottom:8px">
+                  <h3><span class="dot-bar" style="background:var(--warn)"></span>当前初学主线</h3>
+                  <span class="sub">首次独立背出后，正式启动艾宾浩斯计划</span>
+                </div>
+                <div id="homeLearnList"></div>
+              </div>
+            </div>
+
+            <!-- 右辅栏 -->
+            <div class="col-stack">
+              <div class="card">
+                <div class="sec-title">
+                  <h3><span class="dot-bar" style="background:var(--purple)"></span>未来 7 天复习负荷预报</h3>
+                  <span class="sub">单位：首/天</span>
+                </div>
+                <div class="forecast-bars" id="forecastBars"></div>
+              </div>
+
+              <div class="card">
+                <div class="sec-title" style="margin-bottom:10px">
+                  <h3><span class="dot-bar" style="background:var(--ok)"></span>乐乐的小勋章</h3>
+                  <span class="sub">再背 2 首解锁新印章</span>
+                </div>
+                <div class="badge-shelf">
+                  <div class="mini-badge"><div class="em">🌱</div><b>初露锋芒</b><span>首诗通关</span></div>
+                  <div class="mini-badge"><div class="em">🔥</div><b>七日不怠</b><span>连签7天</span></div>
+                  <div class="mini-badge"><div class="em">🛡️</div><b>记忆卫士</b><span>抢救成功</span></div>
+                </div>
+              </div>
+
+              <button class="btn btn-primary" style="height:56px;font-size:16px;border-radius:18px" onclick="switchScreen('editor')">
+                ✍️ 录入一首新古诗
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== 页面 2：沉浸式背诵与考核舞台 ========== -->
+        <section class="screen" id="screen-recite">
+          <div class="recite-layout">
+            <!-- 左侧宣纸卷轴 -->
+            <div class="scroll-stage" id="scrollStage">
+              <div class="stage-topbar">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <button class="btn btn-sm" onclick="switchScreen('home')">← 返回今日</button>
+                  <span class="chip chip-rescue" id="reciteStatusChip">抢救加固 · 第1/3步</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <button class="btn btn-sm" id="togglePinyinBtn" onclick="togglePinyin()">拼音：开</button>
+                  <button class="btn btn-sm btn-soft" id="ttsBtn" onclick="simulateTts()">🔊 慢速朗读</button>
+                </div>
+              </div>
+
+              <div class="stage-poem-area">
+                <div class="stage-poem-title" id="stageTitle">望庐山瀑布</div>
+                <div class="stage-poem-author" id="stageAuthor">〔唐〕李白</div>
+                <div class="poem-lines" id="stageLines"></div>
+                <div style="font-size:12px;color:var(--ink3);margin-top:16px" id="stageHint">
+                  💡 遮字模式下，轻点任意方格可单独翻开偷看提示
+                </div>
+              </div>
+
+              <div class="mode-bar" id="modeBar">
+                <button class="mode-pill active" data-mode="full">全文跟读</button>
+                <button class="mode-pill" data-mode="first">首字提示</button>
+                <button class="mode-pill" data-mode="cloze">易错挖空</button>
+                <button class="mode-pill" data-mode="blind">全遮盲背</button>
+              </div>
+            </div>
+
+            <!-- 右侧验收面板 -->
+            <div class="eval-panel">
+              <div class="stage-card">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <b style="font-size:14px" id="panelStageTitle">艾宾浩斯进度</b>
+                  <span style="font-size:12px;color:var(--ink3)" id="panelEf">难度系数 1.85</span>
+                </div>
+                <div style="font-size:12px;color:var(--ink2);margin-top:6px" id="panelStageDesc">
+                  在第7轮(+30天)发生遗忘，正执行「1→3→7天」短周期抢救，完成后回归第6轮(+15天)。
+                </div>
+                <div class="stage-dots" id="panelDots"></div>
+              </div>
+
+              <div class="card" style="flex:1;display:flex;flex-direction:column;gap:10px;padding:15px 16px" id="evalActions">
+                <!-- 动态渲染：初学按钮 或 4级复习评价按钮 -->
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== 页面 3：录入新诗 ========== -->
+        <section class="screen" id="screen-editor">
+          <div class="editor-grid">
+            <div class="card" style="display:flex;flex-direction:column">
+              <div class="sec-title">
+                <h3><span class="dot-bar"></span>录入新古诗</h3>
+                <button class="btn btn-sm btn-soft" onclick="fillDemoPaste()">📋 一键粘贴示例解析</button>
+              </div>
+              <div class="field">
+                <label>古诗题目 *</label>
+                <input id="edTitle" value="山行" oninput="renderEditorPreview()">
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label>朝代</label>
+                  <input id="edDynasty" value="唐" oninput="renderEditorPreview()">
+                </div>
+                <div class="field">
+                  <label>作者</label>
+                  <input id="edAuthor" value="杜牧" oninput="renderEditorPreview()">
+                </div>
+              </div>
+              <div class="field" style="flex:1;display:flex;flex-direction:column">
+                <label>古诗正文 *（按句换行，自动生成带声调拼音）</label>
+                <textarea id="edContent" rows="5" style="flex:1;line-height:1.7;resize:none" oninput="renderEditorPreview()">远上寒山石径斜，
+白云生处有人家。
+停车坐爱枫林晚，
+霜叶红于二月花。</textarea>
+              </div>
+              <div class="field" style="margin-bottom:0">
+                <label>自由标签（选填，不按学期限制，可持续往后推进）</label>
+                <select id="edTag">
+                  <option selected>写景山水</option>
+                  <option>思乡送别</option>
+                  <option>咏物抒情</option>
+                  <option>边塞爱国</option>
+                  <option>自由拓展</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="preview-box">
+              <div>
+                <div class="sec-title">
+                  <h3><span class="dot-bar" style="background:var(--warn)"></span>宣纸注音实时预览</h3>
+                  <span class="chip chip-warn">轻点橙色虚线多音字可校正读音</span>
+                </div>
+                <div style="text-align:center;margin-top:14px">
+                  <div style="font-family:'KaiTi','STKaiti',serif;font-size:28px;font-weight:700" id="prevTitle">山行</div>
+                  <div style="font-size:13px;color:var(--ink2);margin:4px 0 18px" id="prevAuthor">〔唐〕杜牧</div>
+                  <div id="prevLines" style="display:flex;flex-direction:column;gap:14px;align-items:center"></div>
+                </div>
+              </div>
+
+              <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+                <button class="btn" onclick="switchScreen('home')">取消</button>
+                <button class="btn btn-primary" style="padding:12px 24px" onclick="saveNewPoem()">
+                  ✨ 保存并开始初学
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== 页面 4：诗词书架与记忆曲线 ========== -->
+        <section class="screen" id="screen-library">
+          <div class="lib-grid">
+            <div class="card" style="display:flex;flex-direction:column">
+              <div class="sec-title" style="margin-bottom:6px">
+                <h3><span class="dot-bar"></span>诗词书架</h3>
+                <span class="sub" id="libCount">共 5 首</span>
+              </div>
+              <input id="libSearch" placeholder="🔍 搜索诗名或作者..." oninput="renderLibrary()" style="width:100%;border:1.5px solid var(--line);border-radius:12px;padding:8px 12px;font-size:13px;background:#FFFDF9;outline:none">
+              <div class="filter-pills" id="libFilters">
+                <button class="f-pill active" data-f="all">全部</button>
+                <button class="f-pill" data-f="RELEARNING">抢救中</button>
+                <button class="f-pill" data-f="REVIEWING">复习中</button>
+                <button class="f-pill" data-f="LEARNING">初学中</button>
+                <button class="f-pill" data-f="MASTERED">已毕业</button>
+              </div>
+              <div class="lib-list" id="libList"></div>
+            </div>
+
+            <div class="card" style="display:flex;flex-direction:column;gap:12px" id="libDetail">
+              <!-- 动态渲染选中诗详情 + SVG 艾宾浩斯遗忘曲线 -->
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== 页面 5：成长统计与家长设置 ========== -->
+        <section class="screen" id="screen-stats">
+          <div class="stats-grid">
+            <div class="col-stack">
+              <div class="card">
+                <div class="sec-title">
+                  <h3><span class="dot-bar"></span>学习总览</h3>
+                  <span class="sub">乐乐 · 一年级</span>
+                </div>
+                <div class="kpi-row" id="statsKpis"></div>
+                <div style="font-size:12px;font-weight:700;color:var(--ink2);margin-top:4px">近 30 天打卡热力图</div>
+                <div class="heatmap" id="heatmapGrid"></div>
+              </div>
+
+              <div class="card" style="flex:1">
+                <div class="sec-title">
+                  <h3><span class="dot-bar" style="background:var(--rescue)"></span>重点关照诗（易忘与易错句）</h3>
+                  <span class="sub">建议睡前结合诗意再讲一遍</span>
+                </div>
+                <div id="leechList"></div>
+              </div>
+            </div>
+
+            <div class="card" style="display:flex;flex-direction:column;justify-content:space-between">
+              <div>
+                <div class="sec-title">
+                  <h3><span class="dot-bar" style="background:var(--purple)"></span>艾宾浩斯算法与家长设置</h3>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <b>纯自然日 8 轮毕业节奏（约 105 天）</b>
+                    <span>已取消 +30 分钟节点：+1 / +1 / +2 / +4 / +7 / +15 / +30 / +45 天，次日 07:00 解锁</span>
+                  </div>
+                  <span class="chip chip-primary">纯天级调度</span>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <b>毕业后荣誉保鲜抽查</b>
+                    <span>首次 +120 天平滑检验，通过后稳定为每 +180 天抽查一次</span>
+                  </div>
+                  <select style="border:1.5px solid var(--line);border-radius:10px;padding:6px 10px;background:#FFFDF9;font-weight:600" onchange="showToast('毕业保鲜抽查已设为 '+this.value)">
+                    <option selected>120天 → 180天（推荐）</option>
+                    <option>固定 150 天</option>
+                    <option>固定 180 天</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <b>每日建议复习上限</b>
+                    <span>超过上限自动按遗忘风险排优先级，其余顺延至明日防雪崩</span>
+                  </div>
+                  <select style="border:1.5px solid var(--line);border-radius:10px;padding:6px 10px;background:#FFFDF9;font-weight:600" onchange="showToast('每日上限已设为 '+this.value+' 首')">
+                    <option>4 首</option>
+                    <option selected>6 首（推荐）</option>
+                    <option>8 首</option>
+                    <option>10 首</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <b>家长验收防误触确认</b>
+                    <span>点击「脱口而出」或「初学通关」需长按 1 秒确认，防孩子乱点</span>
+                  </div>
+                  <button class="switch" onclick="this.classList.toggle('on');showToast('已切换家长确认锁')"></button>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <b>默认显示带声调拼音</b>
+                    <span>低年级建议开启，背诵舞台内可随时单首切换</span>
+                  </div>
+                  <button class="switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+              </div>
+
+              <div style="background:var(--primary-soft);border:1px solid #C5E2DC;border-radius:16px;padding:14px 16px;margin-top:12px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <b style="font-size:13px;color:var(--primary-dark)">☁️ 阿里云私有后端同步正常</b>
+                  <span class="chip chip-ok">HTTPS · Caddy</span>
+                </div>
+                <div style="font-size:11px;color:var(--ink2);line-height:1.6">
+                  服务地址：<code>https://poetry.falimora.cn</code> · PostgreSQL 16 每日 03:30 自动备份
+                </div>
+                <div style="display:flex;gap:8px;margin-top:10px">
+                  <button class="btn btn-sm btn-primary" onclick="triggerSync()">立即云端同步</button>
+                  <button class="btn btn-sm" onclick="showToast('已导出全量 JSON 备份文件')">导出 JSON 备份</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+
+    <!-- 忘记了 · 当场唤醒弹窗 -->
+    <div class="modal-mask" id="forgotModal">
+      <div class="modal-card">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+          <div style="width:48px;height:48px;border-radius:16px;background:var(--rescue-soft);display:flex;align-items:center;justify-content:center;font-size:26px">💛</div>
+          <div>
+            <h3 style="font-size:18px">没关系，忘掉是很正常的事！</h3>
+            <p style="font-size:12px;color:var(--ink2);margin-top:2px">根据艾宾浩斯遗忘规律，现在重新记住 1 遍，抢救效果最好</p>
+          </div>
+        </div>
+        <div style="background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:14px;font-size:13px;line-height:1.8;margin-bottom:16px" id="forgotModalPlan">
+          <!-- 动态展示本诗的精准抢救计划 -->
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:10px">
+          <button class="btn" onclick="closeForgotModal()">先取消</button>
+          <button class="btn btn-rescue" onclick="confirmForgotReencode()">📖 我已带孩子重背 1 遍，启动抢救计划</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div class="toast" id="toast">
+      <span id="toastMsg"></span>
+      <button id="toastUndo" style="display:none" onclick="undoLastAction()">撤销</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ======== 简化拼音词典（支持示例古诗与常见多音字） ========
+const PINYIN_DICT = {
+  "日":["rì"],"照":["zhào"],"香":["xiāng"],"炉":["lú"],"生":["shēng"],"紫":["zǐ"],"烟":["yān"],
+  "遥":["yáo"],"看":["kàn","kān"],"瀑":["pù"],"布":["bù"],"挂":["guà"],"前":["qián"],"川":["chuān"],
+  "飞":["fēi"],"流":["liú"],"直":["zhí"],"下":["xià"],"三":["sān"],"千":["qiān"],"尺":["chǐ"],
+  "疑":["yí"],"是":["shì"],"银":["yín"],"河":["hé"],"落":["luò"],"九":["jiǔ"],"天":["tiān"],
+  "床":["chuáng"],"明":["míng"],"月":["yuè"],"光":["guāng"],"地":["dì"],"上":["shàng"],"霜":["shuāng"],
+  "举":["jǔ"],"头":["tóu"],"望":["wàng"],"低":["dī"],"思":["sī"],"故":["gù"],"乡":["xiāng"],
+  "春":["chūn"],"眠":["mián"],"不":["bù"],"觉":["jué","jiào"],"晓":["xiǎo"],"处":["chù","chǔ"],"闻":["wén"],"啼":["tí"],"鸟":["niǎo"],
+  "夜":["yè"],"来":["lái"],"风":["fēng"],"雨":["yǔ"],"声":["shēng"],"花":["huā"],"知":["zhī"],"多":["duō"],"少":["shǎo","shào"],
+  "白":["bái"],"依":["yī"],"山":["shān"],"尽":["jìn"],"黄":["huáng"],"入":["rù"],"海":["hǎi"],
+  "欲":["yù"],"穷":["qióng"],"里":["lǐ"],"目":["mù"],"更":["gèng","gēng"],"一":["yī"],"层":["céng"],"楼":["lóu"],
+  "鹅":["é"],"曲":["qū","qǔ"],"项":["xiàng"],"向":["xiàng"],"歌":["gē"],"毛":["máo"],"浮":["fú"],"绿":["lǜ"],"水":["shuǐ"],
+  "红":["hóng"],"掌":["zhǎng"],"拨":["bō"],"清":["qīng"],"波":["bō"],
+  "远":["yuǎn"],"寒":["hán"],"石":["shí"],"径":["jìng"],"斜":["xié"],"云":["yún"],"有":["yǒu"],"人":["rén"],"家":["jiā"],
+  "停":["tíng"],"车":["chē"],"坐":["zuò"],"爱":["ài"],"枫":["fēng"],"林":["lín"],"晚":["wǎn"],"叶":["yè"],"于":["yú"],"二":["èr"],
+  "行":["xíng","háng"],"长":["cháng","zhǎng"],"重":["chóng","zhòng"],"泊":["bó","pō"]
+};
+
+// ======== 演示数据集（纯自然日 · 8 轮约 105 天毕业） ========
+const POEMS = [
+  {
+    id:"p1", title:"望庐山瀑布", dynasty:"唐", author:"李白", tag:"写景山水",
+    lines:["日照香炉生紫烟，","遥看瀑布挂前川。","飞流直下三千尺，","疑是银河落九天。"],
+    status:"RELEARNING", stage:7, ef:1.85, retention:54,
+    relearnSteps:[1,3,7], relearnIdx:0, resumeStage:6, overdueDays:0,
+    nextLabel:"今日抢救第 1/3 步（+1天）", weakLines:[1], totalLapses:2, isLeech:true,
+    logs:[
+      {date:"10-10", rating:"FIRST_RECITED", desc:"首次独立背诵通关 → 启动 8 轮自然日曲线"},
+      {date:"10-11", rating:"PERFECT", desc:"第1/8轮 次日巩固（连背第2天）脱口而出"},
+      {date:"10-12", rating:"PERFECT", desc:"第2/8轮 二日连固（连背第3天）脱口而出"},
+      {date:"11-09", rating:"GOOD", desc:"第6/8轮 月度检验(+15天) 想了一下背出"},
+      {date:"12-09", rating:"FORGOT", desc:"第7/8轮 双月检验(+30天) 忘记第2句 → 启动1→3→7天抢救"}
+    ]
+  },
+  {
+    id:"p2", title:"静夜思", dynasty:"唐", author:"李白", tag:"思乡送别",
+    lines:["床前明月光，","疑是地上霜。","举头望明月，","低头思故乡。"],
+    status:"REVIEWING", stage:5, ef:2.05, retention:74,
+    relearnSteps:[], relearnIdx:0, resumeStage:null, overdueDays:2,
+    nextLabel:"第5/8轮 · 半月检验（超期2天）", weakLines:[], totalLapses:0, isLeech:false,
+    logs:[
+      {date:"11-23", rating:"FIRST_RECITED", desc:"首次独立背诵通关"},
+      {date:"11-24", rating:"PERFECT", desc:"第1/8轮 次日巩固（连背第2天）"},
+      {date:"11-25", rating:"PERFECT", desc:"第2/8轮 二日连固（连背第3天）"},
+      {date:"12-01", rating:"GOOD", desc:"第4/8轮 一周检验(+4天) 想了一下背出"}
+    ]
+  },
+  {
+    id:"p3", title:"春晓", dynasty:"唐", author:"孟浩然", tag:"写景山水",
+    lines:["春眠不觉晓，","处处闻啼鸟。","夜来风雨声，","花落知多少。"],
+    status:"REVIEWING", stage:2, ef:2.00, retention:84,
+    relearnSteps:[], relearnIdx:0, resumeStage:null, overdueDays:0,
+    nextLabel:"第2/8轮 · 二日连固（连背第3天 · 今日到期）", weakLines:[1], totalLapses:0, isLeech:false,
+    logs:[
+      {date:"12-08", rating:"FIRST_RECITED", desc:"首次独立背诵通关"},
+      {date:"12-09", rating:"GOOD", desc:"第1/8轮 次日巩固（连背第2天）通过"}
+    ]
+  },
+  {
+    id:"p4", title:"登鹳雀楼", dynasty:"唐", author:"王之涣", tag:"写景山水",
+    lines:["白日依山尽，","黄河入海流。","欲穷千里目，","更上一层楼。"],
+    status:"LEARNING", stage:0, ef:2.00, retention:0,
+    relearnSteps:[], relearnIdx:0, resumeStage:null, overdueDays:0,
+    nextLabel:"初学第 2 天（尚未首次独立背出）", weakLines:[], totalLapses:0, isLeech:false,
+    logs:[{date:"12-09", rating:"LEARNING", desc:"录入新诗，开始跟读初学"}]
+  },
+  {
+    id:"p5", title:"咏鹅", dynasty:"唐", author:"骆宾王", tag:"咏物抒情",
+    lines:["鹅鹅鹅，","曲项向天歌。","白毛浮绿水，","红掌拨清波。"],
+    status:"MASTERED", stage:9, ef:2.35, retention:94,
+    relearnSteps:[], relearnIdx:0, resumeStage:null, overdueDays:0,
+    nextLabel:"已毕业（105天通关）· 首次保鲜抽查 2027-03-19 (+120天)", weakLines:[], totalLapses:0, isLeech:false,
+    logs:[
+      {date:"08-06", rating:"FIRST_RECITED", desc:"首次独立背诵通关"},
+      {date:"11-19", rating:"PERFECT", desc:"第8/8轮 百日毕业考(+45天) 脱口而出 🎉"}
+    ]
+  }
+];
+
+let currentPoemId = "p1";
+let reciteMode = "full";
+let showPinyin = true;
+let libFilter = "all";
+let selectedLibId = "p1";
+let stars = 86;
+let todayDone = 2;
+let lastUndoSnapshot = null;
+let editorPolyOverrides = {};
+let activePopoverKey = null;
+
+// ======== 导航切换 ========
+function switchScreen(name){
+  document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active", b.dataset.screen===name));
+  document.querySelectorAll(".screen").forEach(s=>s.classList.toggle("active", s.id==="screen-"+name));
+  if(name==="home") renderHome();
+  if(name==="recite") renderRecite();
+  if(name==="editor") renderEditorPreview();
+  if(name==="library") renderLibrary();
+  if(name==="stats") renderStats();
+}
+document.querySelectorAll(".nav-item").forEach(btn=>{
+  btn.addEventListener("click", ()=>switchScreen(btn.dataset.screen));
+});
+
+// ======== 页面 1：首页渲染 ========
+function renderHome(){
+  const duePoems = POEMS.filter(p=>p.status==="RELEARNING" || p.status==="REVIEWING");
+  const learnPoems = POEMS.filter(p=>p.status==="LEARNING");
+
+  document.getElementById("navDueBadge").textContent = duePoems.length;
+  document.getElementById("navDueBadge").style.display = duePoems.length ? "flex" : "none";
+  document.getElementById("starCount").textContent = stars;
+
+  const totalToday = todayDone + duePoems.length;
+  document.getElementById("heroGreet").textContent = duePoems.length
+    ? `乐乐，今天还有 ${duePoems.length} 首小诗等你打卡！`
+    : `太棒啦！乐乐已经完成今天的全部复习任务 🎉`;
+  document.getElementById("heroRingTxt").textContent = `${todayDone}/${Math.max(1,totalToday)}`;
+  const pct = todayDone / Math.max(1, totalToday);
+  document.getElementById("heroRing").setAttribute("stroke-dashoffset", String(106.8 * (1 - pct)));
+
+  const dueHtml = duePoems.length ? duePoems.map(p=>{
+    const isR = p.status==="RELEARNING";
+    const retCls = p.retention < 65 ? "low" : (p.retention < 78 ? "mid" : "");
+    return `<div class="task-card ${isR?'is-rescue':''}">
+      <div class="task-info">
+        <div class="task-top">
+          <span class="task-name">${p.title}</span>
+          <span class="task-author">${p.dynasty}·${p.author}</span>
+          ${isR ? `<span class="chip chip-rescue">🛡️ 抢救第 ${p.relearnIdx+1}/${p.relearnSteps.length} 步</span>`
+                : `<span class="chip chip-primary">第 ${p.stage}/8 轮</span>`}
+          ${p.overdueDays>0 ? `<span class="chip chip-warn">超期 ${p.overdueDays} 天</span>` : ''}
+        </div>
+        <div class="task-meta">
+          <span>${p.nextLabel}</span>
+          <span class="ret-bar">记忆保持 ${p.retention}%
+            <span class="ret-track"><span class="ret-fill ${retCls}" style="width:${p.retention}%"></span></span>
+          </span>
+        </div>
+      </div>
+      <button class="btn ${isR?'btn-rescue':'btn-primary'}" onclick="openRecite('${p.id}')">
+        ${isR ? '去加固' : '开始背诵'}
+      </button>
+    </div>`;
+  }).join("") : `<div style="text-align:center;padding:28px;color:var(--ink3)">🎉 今天到期复习已全部清空，可以安心休息或初学一首新诗啦！</div>`;
+  document.getElementById("homeDueList").innerHTML = dueHtml;
+
+  document.getElementById("homeLearnList").innerHTML = learnPoems.length ? learnPoems.map(p=>`
+    <div class="task-card is-learn">
+      <div class="task-info">
+        <div class="task-top">
+          <span class="task-name">${p.title}</span>
+          <span class="task-author">${p.dynasty}·${p.author}</span>
+          <span class="chip chip-warn">初学中</span>
+        </div>
+        <div class="task-meta"><span>${p.nextLabel}</span></div>
+      </div>
+      <button class="btn btn-warn" onclick="openRecite('${p.id}')">跟读 / 通关</button>
+    </div>
+  `).join("") : `<div style="font-size:13px;color:var(--ink3);padding:8px 0">暂无初学中的古诗，点击右侧录入新诗开始学习～</div>`;
+
+  // 未来 7 天柱状图
+  const forecast = [
+    {lbl:"今天", cnt:duePoems.length, today:true},
+    {lbl:"明天", cnt:4},
+    {lbl:"周六", cnt:2},
+    {lbl:"周日", cnt:6, heavy:true},
+    {lbl:"周一", cnt:3},
+    {lbl:"周二", cnt:1},
+    {lbl:"周三", cnt:4}
+  ];
+  document.getElementById("forecastBars").innerHTML = forecast.map(f=>`
+    <div class="f-col ${f.today?'today':''} ${f.heavy?'heavy':''}">
+      <div class="f-num">${f.cnt}</div>
+      <div class="f-bar" style="height:${Math.max(12, f.cnt * 13)}px"></div>
+      <div class="f-lbl">${f.lbl}</div>
+    </div>
+  `).join("");
+}
+
+function openRecite(id){
+  currentPoemId = id;
+  const p = POEMS.find(x=>x.id===id);
+  reciteMode = (p.status==="LEARNING") ? "full" : "blind";
+  switchScreen("recite");
+}
+
+// ======== 页面 2：背诵舞台 ========
+function getCharPinyin(ch){
+  const arr = PINYIN_DICT[ch];
+  return arr ? arr[0] : "";
+}
+function isPunct(ch){ return /[，。！？、；：“”‘’（）]/.test(ch); }
+
+function renderRecite(){
+  const p = POEMS.find(x=>x.id===currentPoemId) || POEMS[0];
+  document.getElementById("stageTitle").textContent = p.title;
+  document.getElementById("stageAuthor").textContent = `〔${p.dynasty}〕${p.author}`;
+
+  const chip = document.getElementById("reciteStatusChip");
+  if(p.status==="RELEARNING"){
+    chip.className = "chip chip-rescue";
+    chip.textContent = `🛡️ 抢救加固 · 第 ${p.relearnIdx+1}/${p.relearnSteps.length} 步`;
+  }else if(p.status==="LEARNING"){
+    chip.className = "chip chip-warn";
+    chip.textContent = "🌱 初学模式 · 待首次独立背出";
+  }else if(p.status==="MASTERED"){
+    chip.className = "chip chip-ok";
+    chip.textContent = "🏆 已毕业 · 荣誉抽查";
+  }else{
+    chip.className = "chip chip-primary";
+    const sHint = p.stage===1 ? " · 连背第2天" : (p.stage===2 ? " · 连背第3天" : "");
+    chip.textContent = `📅 艾宾浩斯第 ${p.stage}/8 轮${sHint}`;
+  }
+
+  document.getElementById("scrollStage").classList.toggle("hide-pinyin", !showPinyin);
+  document.getElementById("togglePinyinBtn").textContent = showPinyin ? "拼音：开" : "拼音：关";
+  document.querySelectorAll("#modeBar .mode-pill").forEach(b=>b.classList.toggle("active", b.dataset.mode===reciteMode));
+
+  // 渲染每句汉字 + 拼音 + 遮挡逻辑
+  const linesHtml = p.lines.map((line, li)=>{
+    const isWeak = p.weakLines.includes(li);
+    const chars = Array.from(line);
+    const cells = chars.map((ch, ci)=>{
+      if(isPunct(ch)){
+        return `<span class="char-cell punct"><span class="char-py"></span><span class="char-hz">${ch}</span></span>`;
+      }
+      let masked = false;
+      if(reciteMode==="first") masked = ci > 0;
+      if(reciteMode==="cloze") masked = isWeak ? (ci >= 1) : (ci >= Math.floor(chars.length/2));
+      if(reciteMode==="blind") masked = true;
+      return `<span class="char-cell ${masked?'masked':''}" onclick="revealChar(this,${li})">
+        <span class="char-py">${getCharPinyin(ch)}</span>
+        <span class="char-hz">${ch}</span>
+      </span>`;
+    }).join("");
+    return `<div class="poem-line ${isWeak?'weak-line':''}" data-line="${li}">
+      ${isWeak?'<span class="weak-tag">易错句</span>':''}
+      ${cells}
+    </div>`;
+  }).join("");
+  document.getElementById("stageLines").innerHTML = linesHtml;
+
+  // 右侧进度卡片（8 轮标准节点）
+  document.getElementById("panelEf").textContent = `难度系数 ${p.ef.toFixed(2)}`;
+  const dotsHtml = Array.from({length:8},(_,i)=>{
+    let cls = "";
+    if(p.status==="MASTERED" || i+1 < p.stage) cls = "done";
+    else if(i+1 === p.stage) cls = (p.status==="RELEARNING") ? "rescue" : "now";
+    return `<div class="s-dot ${cls}"></div>`;
+  }).join("");
+  document.getElementById("panelDots").innerHTML = dotsHtml;
+
+  if(p.status==="LEARNING"){
+    document.getElementById("panelStageTitle").textContent = "初学阶段（未入曲线）";
+    document.getElementById("panelStageDesc").textContent = "可使用「全文跟读 → 首字提示 → 全遮盲背」循序练习，能独立背完即可正式开启 8 轮自然日艾宾浩斯计划。";
+    document.getElementById("evalActions").innerHTML = `
+      <div style="font-size:13px;font-weight:700;color:var(--ink2)">家长验收</div>
+      <button class="rate-btn rate-perfect" style="margin-top:4px" onclick="markFirstRecited()">
+        <div class="r-ico">🌟</div>
+        <div>
+          <b>首次独立背出！开启艾宾浩斯</b>
+          <span>纯自然日排期：明日早 07:00 进入第 1/8 轮（连背第 2 天）</span>
+        </div>
+      </button>
+      <div style="background:var(--paper);border-radius:14px;padding:12px;font-size:12px;color:var(--ink2);line-height:1.7;margin-top:auto">
+        <b>小贴士：</b>初学通关后连续 3 天跨睡眠巩固（+1天、+1天），前 30 天共 6 轮，约 105 天即可毕业！
+      </div>
+    `;
+  } else {
+    document.getElementById("panelStageTitle").textContent =
+      p.status==="RELEARNING" ? `抢救加固中（目标回归第 ${p.resumeStage}/8 轮）` : `标准第 ${p.stage} / 8 轮`;
+    document.getElementById("panelStageDesc").textContent =
+      p.status==="RELEARNING"
+        ? `当前第 ${p.relearnIdx+1}/${p.relearnSteps.length} 步（间隔 +${p.relearnSteps[p.relearnIdx]} 天）。走完纯天级短周期后自动回归第 ${p.resumeStage} 轮，不打回原点。`
+        : `动态顺延基准：无论是否超期，下一次时间都从今天真实打卡日重新推算（8 轮约 105 天毕业）。`;
+
+    const nextStageGap = [1,1,1,2,4,7,15,30,45,120][Math.min(9, p.stage+1)];
+    const nextHint = p.stage >= 8 ? "通关毕业 🎉（+120天后首抽）" : `进入第${p.stage+1}/8轮 · 约 +${nextStageGap} 天后`;
+    document.getElementById("evalActions").innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span style="font-size:13px;font-weight:700;color:var(--ink2)">背诵验收评价</span>
+        <span style="font-size:11px;color:var(--ink3)">纯自然日排期</span>
+      </div>
+      <button class="rate-btn rate-perfect" onclick="submitRating('PERFECT')">
+        <div class="r-ico">🌟</div>
+        <div><b>脱口而出</b><span>${p.status==='RELEARNING'?'进入下一步抢救 / 回归':nextHint}</span></div>
+      </button>
+      <button class="rate-btn rate-good" onclick="submitRating('GOOD')">
+        <div class="r-ico">👍</div>
+        <div><b>想了一下背出</b><span>正常推进 · 保持标准间隔</span></div>
+      </button>
+      <button class="rate-btn rate-fuzzy" onclick="submitRating('FUZZY')">
+        <div class="r-ico">🤔</div>
+        <div><b>有点模糊（需提示）</b><span>先明天(+1天)巩固，小幅回退不归零</span></div>
+      </button>
+      <button class="rate-btn rate-forgot" onclick="openForgotModal()">
+        <div class="r-ico">🔄</div>
+        <div><b>忘记了（重学）</b><span>当场再读1遍，启动纯天级 1→3→7 天抢救</span></div>
+      </button>
+    `;
+  }
+}
+
+function revealChar(el, lineIdx){
+  if(el.classList.contains("masked")){
+    el.classList.remove("masked");
+    el.classList.add("revealed");
+    const p = POEMS.find(x=>x.id===currentPoemId);
+    if(reciteMode==="blind" && p && !p.weakLines.includes(lineIdx)){
+      p.weakLines.push(lineIdx);
+    }
+  }
+}
+function togglePinyin(){ showPinyin = !showPinyin; renderRecite(); }
+document.querySelectorAll("#modeBar .mode-pill").forEach(btn=>{
+  btn.addEventListener("click", ()=>{ reciteMode = btn.dataset.mode; renderRecite(); });
+});
+
+let ttsTimer = null;
+function simulateTts(){
+  clearInterval(ttsTimer);
+  const lines = document.querySelectorAll("#stageLines .poem-line");
+  let idx = 0;
+  document.getElementById("ttsBtn").textContent = "🔊 朗读中...";
+  lines.forEach(l=>l.classList.remove("speaking"));
+  if(lines[0]) lines[0].classList.add("speaking");
+  ttsTimer = setInterval(()=>{
+    lines.forEach(l=>l.classList.remove("speaking"));
+    idx++;
+    if(idx >= lines.length){
+      clearInterval(ttsTimer);
+      document.getElementById("ttsBtn").textContent = "🔊 慢速朗读";
+      return;
+    }
+    lines[idx].classList.add("speaking");
+  }, 1100);
+}
+
+function saveUndo(p){
+  lastUndoSnapshot = { id:p.id, data: JSON.parse(JSON.stringify(p)), stars, todayDone };
+}
+function undoLastAction(){
+  if(!lastUndoSnapshot) return;
+  const idx = POEMS.findIndex(x=>x.id===lastUndoSnapshot.id);
+  if(idx>=0) POEMS[idx] = lastUndoSnapshot.data;
+  stars = lastUndoSnapshot.stars;
+  todayDone = lastUndoSnapshot.todayDone;
+  lastUndoSnapshot = null;
+  hideToast();
+  renderHome(); renderRecite(); renderLibrary();
+  showToast("已无损撤销上一次打卡", false);
+}
+
+function markFirstRecited(){
+  const p = POEMS.find(x=>x.id===currentPoemId);
+  saveUndo(p);
+  p.status = "REVIEWING";
+  p.stage = 1;
+  p.retention = 95;
+  p.nextLabel = "第1/8轮 · 次日巩固（连背第2天 · 明天07:00解锁）";
+  p.logs.push({date:"12-10", rating:"FIRST_RECITED", desc:"首次独立背诵通关 🎉 → 启动 8 轮自然日曲线"});
+  stars += 5;
+  showToast(`🎉 《${p.title}》首次背出！明天进入第 1/8 轮次日巩固，获得 +5 星星`, true);
+  switchScreen("home");
+}
+
+function submitRating(rating){
+  const p = POEMS.find(x=>x.id===currentPoemId);
+  saveUndo(p);
+  stars += (rating==="PERFECT" ? 3 : 2);
+  todayDone += 1;
+
+  if(rating==="PERFECT" || rating==="GOOD"){
+    if(p.status==="RELEARNING"){
+      if(p.relearnIdx + 1 < p.relearnSteps.length){
+        p.relearnIdx += 1;
+        p.retention = 86;
+        p.nextLabel = `抢救第 ${p.relearnIdx+1}/${p.relearnSteps.length} 步（+${p.relearnSteps[p.relearnIdx]}天）`;
+        p.logs.push({date:"12-10", rating, desc:`抢救过关 → 下一步 +${p.relearnSteps[p.relearnIdx]}天`});
+        // 演示中暂时移出今日待办（设为 REVIEWING 未来已打卡展示）
+        p.status = "MASTERED"; // 为直观展示“今日任务减少”，标记完成态演示
+        showToast(`✅ 抢救推进成功！《${p.title}》下一次定在 +${p.relearnSteps[p.relearnIdx]} 天后`, true);
+      }
+    } else {
+      p.stage = Math.min(9, p.stage + 1);
+      p.retention = 96;
+      p.status = "MASTERED"; // 演示完成移出今日待办
+      p.logs.push({date:"12-10", rating, desc:`考核通过 → 动态排期至第 ${p.stage} 轮`});
+      showToast(`🌟 《${p.title}》打卡成功！下次复习已自动顺延`, true);
+    }
+  } else if(rating==="FUZZY"){
+    p.ef = Math.max(1.3, Number((p.ef - 0.15).toFixed(2)));
+    p.status = "RELEARNING";
+    p.relearnSteps = [1, 3];
+    p.relearnIdx = 0;
+    p.resumeStage = Math.max(4, p.stage - 2);
+    p.retention = 66;
+    p.nextLabel = `轻度巩固第 1/2 步（明天 +1天）`;
+    p.logs.push({date:"12-10", rating:"FUZZY", desc:`有点模糊 → 插入明天+1天巩固，回归第${p.resumeStage}轮`});
+    showToast(`🤔 已为《${p.title}》安排明天轻度巩固，不会清零哦！`, true);
+  }
+  switchScreen("home");
+}
+
+function openForgotModal(){
+  const p = POEMS.find(x=>x.id===currentPoemId);
+  reciteMode = "full";
+  renderRecite();
+  const resume = p.stage <= 4 ? 4 : (p.stage === 5 ? 5 : 6);
+  const stepsText = p.stage <= 3
+    ? "由于处于早期记忆阶段，将重置回 <b>第 1/8 轮（明天 +1 天）</b>，重新完成连续 3 天跨睡眠打牢基础。"
+    : `得益于艾宾浩斯「重学节省效应」，<b>不会把之前的努力清零</b>！系统将安排纯天级短周期抢救：<b>+1天 → +3天 → +7天</b>，全部通过后自动回归 <b>第 ${resume}/8 轮（+15天）</b>继续冲刺 105 天毕业！`;
+  document.getElementById("forgotModalPlan").innerHTML = `
+    <div>📌 当前古诗：<b>《${p.title}》</b>（第 ${p.stage}/8 轮）</div>
+    <div style="margin-top:6px">🧭 智能抢救方案：${stepsText}</div>
+    <div style="margin-top:6px;color:var(--primary-dark)">✨ 已自动切回「全文跟读」，请先陪孩子再完整背一遍！</div>
+  `;
+  document.getElementById("forgotModal").classList.add("show");
+}
+function closeForgotModal(){ document.getElementById("forgotModal").classList.remove("show"); }
+function confirmForgotReencode(){
+  const p = POEMS.find(x=>x.id===currentPoemId);
+  saveUndo(p);
+  p.ef = Math.max(1.3, Number((p.ef - 0.25).toFixed(2)));
+  p.status = "RELEARNING";
+  p.relearnSteps = [1,3,7];
+  p.relearnIdx = 0;
+  p.resumeStage = p.stage <= 4 ? 4 : (p.stage === 5 ? 5 : 6);
+  p.totalLapses += 1;
+  p.isLeech = p.totalLapses >= 2;
+  p.retention = 58;
+  p.nextLabel = `抢救第 1/3 步（明天 +1 天巩固）`;
+  p.logs.push({date:"12-10", rating:"FORGOT", desc:`当场唤醒重背1遍 → 启动 1→3→7 天抢救，回归第${p.resumeStage}轮`});
+  closeForgotModal();
+  showToast(`🛡️ 已为《${p.title}》启动抢救加固计划，明天优先复习！`, true);
+  switchScreen("home");
+}
+
+// ======== 页面 3：录入新诗 + 多音字校正 ========
+function fillDemoPaste(){
+  document.getElementById("edTitle").value = "山行";
+  document.getElementById("edDynasty").value = "唐";
+  document.getElementById("edAuthor").value = "杜牧";
+  document.getElementById("edContent").value = "远上寒山石径斜，\n白云生处有人家。\n停车坐爱枫林晚，\n霜叶红于二月花。";
+  editorPolyOverrides = {};
+  renderEditorPreview();
+  showToast("已智能解析诗名、朝代、作者与 4 句正文");
+}
+
+function renderEditorPreview(){
+  const title = document.getElementById("edTitle").value.trim() || "未命名古诗";
+  const dyn = document.getElementById("edDynasty").value.trim();
+  const author = document.getElementById("edAuthor").value.trim();
+  const lines = document.getElementById("edContent").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+
+  document.getElementById("prevTitle").textContent = title;
+  document.getElementById("prevAuthor").textContent = (dyn?`〔${dyn}〕`:"") + author;
+
+  document.getElementById("prevLines").innerHTML = lines.map((line, li)=>{
+    const cells = Array.from(line).map((ch, ci)=>{
+      if(isPunct(ch)){
+        return `<span class="char-cell punct"><span class="char-py"></span><span class="char-hz" style="font-size:26px">${ch}</span></span>`;
+      }
+      const opts = PINYIN_DICT[ch] || ["—"];
+      const key = `${li}-${ci}`;
+      const chosen = editorPolyOverrides[key] || opts[0];
+      const isPoly = opts.length > 1;
+      const pop = (isPoly && activePopoverKey === key)
+        ? `<div class="poly-popover">${opts.map(o=>`<button class="poly-opt ${o===chosen?'on':''}" onclick="event.stopPropagation();setPoly('${key}','${o}')">${o}</button>`).join("")}</div>`
+        : "";
+      return `<span class="char-cell ${isPoly?'poly-char':''}" style="min-width:34px;position:relative" onclick="togglePoly('${key}',${isPoly})">
+        ${pop}
+        <span class="char-py" style="font-size:12px">${chosen}</span>
+        <span class="char-hz" style="font-size:28px;width:36px;height:36px">${ch}</span>
+      </span>`;
+    }).join("");
+    return `<div style="display:flex;justify-content:center;gap:4px">${cells}</div>`;
+  }).join("");
+}
+function togglePoly(key, isPoly){
+  if(!isPoly) return;
+  activePopoverKey = (activePopoverKey === key) ? null : key;
+  renderEditorPreview();
+}
+function setPoly(key, py){
+  editorPolyOverrides[key] = py;
+  activePopoverKey = null;
+  renderEditorPreview();
+  showToast(`多音字读音已校正为 ${py}`);
+}
+function saveNewPoem(){
+  const title = document.getElementById("edTitle").value.trim();
+  const lines = document.getElementById("edContent").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  if(!title || !lines.length){ showToast("请填写诗名和正文"); return; }
+  const id = "p" + (POEMS.length + 1);
+  POEMS.unshift({
+    id, title,
+    dynasty: document.getElementById("edDynasty").value.trim() || "古",
+    author: document.getElementById("edAuthor").value.trim() || "佚名",
+    tag: document.getElementById("edTag").value,
+    lines, status:"LEARNING", stage:0, ef:2.0, retention:0,
+    relearnSteps:[], relearnIdx:0, resumeStage:null, overdueDays:0,
+    nextLabel:"初学第 1 天（刚录入，点击开始跟读）", weakLines:[], totalLapses:0, isLeech:false,
+    logs:[{date:"12-10", rating:"LEARNING", desc:"家长录入新诗，开始初学"}]
+  });
+  showToast(`✨ 《${title}》录入成功！快去带孩子初学吧`);
+  openRecite(id);
+}
+
+// ======== 页面 4：书架与艾宾浩斯遗忘曲线 SVG ========
+document.querySelectorAll("#libFilters .f-pill").forEach(b=>{
+  b.addEventListener("click", ()=>{
+    libFilter = b.dataset.f;
+    document.querySelectorAll("#libFilters .f-pill").forEach(x=>x.classList.toggle("active", x===b));
+    renderLibrary();
+  });
+});
+
+function renderLibrary(){
+  const q = document.getElementById("libSearch").value.trim().toLowerCase();
+  const filtered = POEMS.filter(p=>{
+    if(libFilter!=="all" && p.status!==libFilter) return false;
+    if(q && !(p.title+p.author).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  document.getElementById("libCount").textContent = `共 ${filtered.length} 首`;
+
+  const badgeMap = {
+    RELEARNING:`<span class="chip chip-rescue">抢救中</span>`,
+    REVIEWING:`<span class="chip chip-primary">复习中</span>`,
+    LEARNING:`<span class="chip chip-warn">初学中</span>`,
+    MASTERED:`<span class="chip chip-ok">已毕业</span>`
+  };
+  document.getElementById("libList").innerHTML = filtered.map(p=>`
+    <div class="lib-item ${p.id===selectedLibId?'active':''}" onclick="selectedLibId='${p.id}';renderLibrary()">
+      <div>
+        <div style="font-weight:700;font-size:15px">${p.title} <span style="font-size:12px;color:var(--ink3);font-weight:400">${p.author}</span></div>
+        <div style="font-size:11px;color:var(--ink2);margin-top:2px">${p.nextLabel}</div>
+      </div>
+      ${badgeMap[p.status]}
+    </div>
+  `).join("") || `<div style="text-align:center;color:var(--ink3);padding:24px;font-size:13px">没有匹配的古诗</div>`;
+
+  const cur = POEMS.find(x=>x.id===selectedLibId) || filtered[0] || POEMS[0];
+  renderLibDetail(cur);
+}
+
+function renderLibDetail(p){
+  const isRescueDemo = p.id === "p1";
+  // SVG 艾宾浩斯曲线（突出展示任意节点遗忘骤降与短周期抢救拉升！）
+  const svgCurve = isRescueDemo ? `
+    <svg width="100%" viewBox="0 0 540 190" style="display:block">
+      <defs>
+        <linearGradient id="gArea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#2D8A7B" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#2D8A7B" stop-opacity="0.01"/>
+        </linearGradient>
+      </defs>
+      <!-- 网格与 80% 安全警戒线 -->
+      <line x1="40" y1="24" x2="520" y2="24" stroke="#EFE8DA" stroke-dasharray="3 3"/>
+      <line x1="40" y1="54" x2="520" y2="54" stroke="#389E5C" stroke-width="1.2" stroke-dasharray="5 4"/>
+      <text x="456" y="49" font-size="10" fill="#389E5C" font-weight="600">80% 安全记忆线</text>
+      <line x1="40" y1="158" x2="520" y2="158" stroke="#D9CFBC" stroke-width="1.2"/>
+      <text x="12" y="28" font-size="10" fill="#8B9196">100%</text>
+      <text x="16" y="58" font-size="10" fill="#389E5C">80%</text>
+      <text x="16" y="160" font-size="10" fill="#8B9196">0%</text>
+
+      <!-- 正常前6轮锯齿拉升曲线 -->
+      <path d="M 48 26 Q 76 62 96 58 L 96 26 Q 140 58 174 56 L 174 26 Q 235 60 282 58 L 282 26 Q 345 104 378 118"
+            fill="none" stroke="#2D8A7B" stroke-width="2.6" stroke-linecap="round"/>
+
+      <!-- 第7轮发生遗忘骤降 + 抢救短周期爬升虚线预览 -->
+      <circle cx="378" cy="118" r="6" fill="#D95B43" stroke="#FFFDF9" stroke-width="2"/>
+      <rect x="310" y="126" width="136" height="22" rx="6" fill="#FDECE8" stroke="#F2C5BC"/>
+      <text x="378" y="140" text-anchor="middle" font-size="10" fill="#D95B43" font-weight="700">第7轮遗忘！启动1→3→7抢救</text>
+
+      <!-- 抢救重建预测轨迹 -->
+      <path d="M 378 118 L 382 32 Q 402 56 416 54 L 416 28 Q 445 54 468 50 L 468 26 Q 496 48 518 46"
+            fill="none" stroke="#D95B43" stroke-width="2.2" stroke-dasharray="5 3"/>
+      <circle cx="416" cy="28" r="3.5" fill="#D95B43"/>
+      <circle cx="468" cy="26" r="3.5" fill="#D95B43"/>
+      <text x="466" y="18" text-anchor="middle" font-size="10" fill="#2D8A7B" font-weight="600">回归第6轮(+15d)</text>
+
+      <!-- X轴刻度 -->
+      <text x="48" y="175" text-anchor="middle" font-size="10" fill="#8B9196">初学通关</text>
+      <text x="96" y="175" text-anchor="middle" font-size="10" fill="#8B9196">+1d/+2d</text>
+      <text x="174" y="175" text-anchor="middle" font-size="10" fill="#8B9196">+8d</text>
+      <text x="282" y="175" text-anchor="middle" font-size="10" fill="#8B9196">+30d</text>
+      <text x="378" y="175" text-anchor="middle" font-size="10" fill="#D95B43" font-weight="700">+60d(遗忘)</text>
+      <text x="468" y="175" text-anchor="middle" font-size="10" fill="#2D8A7B">抢救完成</text>
+    </svg>
+  ` : `
+    <svg width="100%" viewBox="0 0 540 190" style="display:block">
+      <line x1="40" y1="54" x2="520" y2="54" stroke="#389E5C" stroke-width="1.2" stroke-dasharray="5 4"/>
+      <text x="456" y="49" font-size="10" fill="#389E5C" font-weight="600">80% 安全记忆线</text>
+      <line x1="40" y1="158" x2="520" y2="158" stroke="#D9CFBC" stroke-width="1.2"/>
+      <text x="12" y="28" font-size="10" fill="#8B9196">100%</text>
+      <text x="16" y="58" font-size="10" fill="#389E5C">80%</text>
+      <path d="M 48 26 Q 92 60 128 54 L 128 26 Q 186 54 242 52 L 242 26 Q 320 50 398 48 L 398 26 Q 465 44 514 42"
+            fill="none" stroke="#2D8A7B" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="128" cy="26" r="4" fill="#2D8A7B"/>
+      <circle cx="242" cy="26" r="4" fill="#2D8A7B"/>
+      <circle cx="398" cy="26" r="4" fill="#389E5C"/>
+      <text x="48" y="175" text-anchor="middle" font-size="10" fill="#8B9196">初学通关</text>
+      <text x="128" y="175" text-anchor="middle" font-size="10" fill="#8B9196">+1d</text>
+      <text x="242" y="175" text-anchor="middle" font-size="10" fill="#8B9196">+7d</text>
+      <text x="398" y="175" text-anchor="middle" font-size="10" fill="#389E5C">稳步巩固</text>
+    </svg>
+  `;
+
+  document.getElementById("libDetail").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <h2 style="font-size:21px">《${p.title}》</h2>
+          <span style="font-size:13px;color:var(--ink2)">〔${p.dynasty}〕${p.author}</span>
+          ${p.isLeech?'<span class="chip chip-rescue">重点关照难诗</span>':''}
+        </div>
+        <div style="font-size:12px;color:var(--ink2);margin-top:4px">${p.nextLabel} · 难度系数 EF ${p.ef.toFixed(2)} · 累计遗忘 ${p.totalLapses} 次</div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-sm btn-primary" onclick="openRecite('${p.id}')">立即背诵/抽查</button>
+      </div>
+    </div>
+
+    <div style="background:var(--paper);border:1px solid var(--line-soft);border-radius:16px;padding:12px 14px">
+      <div style="font-size:12px;font-weight:700;color:var(--ink2);margin-bottom:4px">
+        📈 艾宾浩斯记忆保留率曲线 R(t) = e^(-t/S)
+      </div>
+      ${svgCurve}
+    </div>
+
+    <div>
+      <div style="font-size:12px;font-weight:700;color:var(--ink2)">🕰️ 复习与遗忘轨迹时间轴</div>
+      <div class="timeline">
+        ${p.logs.slice().reverse().map(l=>`
+          <div class="tl-row">
+            <span><b>${l.date}</b> · ${l.desc}</span>
+            <span class="chip ${l.rating==='FORGOT'?'chip-rescue':(l.rating==='FUZZY'?'chip-warn':'chip-ok')}">${l.rating}</span>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+// ======== 页面 5：成长统计与设置 ========
+function renderStats(){
+  const c = {
+    total: POEMS.length,
+    mastered: POEMS.filter(p=>p.status==="MASTERED").length,
+    reviewing: POEMS.filter(p=>p.status==="REVIEWING"||p.status==="RELEARNING").length,
+    learning: POEMS.filter(p=>p.status==="LEARNING").length
+  };
+  document.getElementById("statsKpis").innerHTML = `
+    <div class="kpi"><b style="color:var(--ink)">${c.total}</b><span>已录入古诗</span></div>
+    <div class="kpi"><b style="color:var(--ok)">${c.mastered}</b><span>已毕业掌握</span></div>
+    <div class="kpi"><b style="color:var(--primary)">${c.reviewing}</b><span>曲线巩固中</span></div>
+    <div class="kpi"><b style="color:var(--warn)">${c.learning}</b><span>初学进行中</span></div>
+  `;
+
+  const levels = [0,1,2,3,2,1,0,2,3,4,2,1,3,2,3, 1,2,3,2,0,1,2,3,4,3,2,3,1,2,3];
+  document.getElementById("heatmapGrid").innerHTML = levels.map(lv=>`<div class="hm-cell ${lv?'hm-'+lv:''}"></div>`).join("");
+
+  const leeches = POEMS.filter(p=>p.isLeech || p.totalLapses > 0);
+  document.getElementById("leechList").innerHTML = leeches.map(p=>`
+    <div class="tl-row" style="margin-bottom:8px;padding:10px 12px">
+      <div>
+        <b>《${p.title}》</b> <span style="color:var(--ink3)">${p.author}</span>
+        <div style="color:var(--ink2);margin-top:2px">易错句：${p.weakLines.length ? p.lines[p.weakLines[0]] : '暂无特定易错句'}</div>
+      </div>
+      <span class="chip chip-rescue">遗忘 ${p.totalLapses} 次</span>
+    </div>
+  `).join("");
+}
+
+// ======== 同步与 Toast ========
+function triggerSync(){
+  document.getElementById("syncTime").textContent = "同步中...";
+  setTimeout(()=>{
+    document.getElementById("syncTime").textContent = "刚刚";
+    showToast("☁️ 已与阿里云 poetry.falimora.cn 完成增量同步");
+  }, 500);
+}
+document.getElementById("syncBtn").addEventListener("click", triggerSync);
+
+let toastTm = null;
+function showToast(msg, withUndo=false){
+  const el = document.getElementById("toast");
+  document.getElementById("toastMsg").textContent = msg;
+  document.getElementById("toastUndo").style.display = withUndo ? "inline-block" : "none";
+  el.classList.add("show");
+  clearTimeout(toastTm);
+  toastTm = setTimeout(hideToast, withUndo ? 5000 : 2600);
+}
+function hideToast(){ document.getElementById("toast").classList.remove("show"); }
+
+// 初始化渲染
+renderHome();
+renderEditorPreview();
+</script>
+</body>
+</html>

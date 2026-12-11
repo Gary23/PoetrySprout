@@ -1,0 +1,15 @@
+# 合并到阿里云 /opt/app/Caddyfile
+
+# 阶段一（falimora.cn ICP 备案完成前）：通过 :80 路径前缀分流，SSH 隧道直接调试
+:80 {
+	handle_path /poetry/* {
+		reverse_proxy poetry-api:3001
+	}
+	reverse_proxy api:3000
+}
+
+# 阶段二（ICP 备案完成后）：添加 DNS A 记录 poetry.falimora.cn -> 47.105.114.38
+# 取消下方注释并移除 :80 块，Caddy 自动签发与续期 HTTPS 证书
+# poetry.falimora.cn {
+# 	reverse_proxy poetry-api:3001
+# }

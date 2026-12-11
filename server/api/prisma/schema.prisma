@@ -1,0 +1,148 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PoemStatus {
+  LEARNING
+  REVIEWING
+  RELEARNING
+  MASTERED
+  PAUSED
+}
+
+enum ReviewRating {
+  FIRST_RECITED
+  PERFECT
+  GOOD
+  FUZZY
+  FORGOT
+}
+
+model User {
+  id            String         @id @default(cuid())
+  email         String         @unique
+  passwordHash  String
+  displayName   String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  refreshTokens RefreshToken[]
+  profiles      ChildProfile[]
+  settings      UserSetting?
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model ChildProfile {
+  id           String          @id @default(cuid())
+  userId       String
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nickname     String
+  grade        String          @default("一年级")
+  avatarKey    String          @default("sprout_1")
+  totalStars   Int             @default(0)
+  streakDays   Int             @default(0)
+  lastActiveOn String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  poems        Poem[]
+  reviewLogs   PoemReviewLog[]
+
+  @@index([userId])
+}
+
+model Poem {
+  id                 String          @id @default(cuid())
+  profileId          String
+  profile            ChildProfile    @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  presetCode         String?
+
+  title              String
+  dynasty            String?
+  author             String?
+  contentLines       Json
+  pinyinLines        Json
+  translation        String?
+  tags               String[]        @default([])
+  weakLineIndices    Int[]           @default([])
+
+  status             PoemStatus      @default(LEARNING)
+  pausedPrevStatus   PoemStatus?
+  stage              Int             @default(0)
+  easeFactor         Float           @default(2.0)
+  startedAt          DateTime        @default(now())
+  firstRecitedAt     DateTime?
+  lastReviewedAt     DateTime?
+  nextDueAt          DateTime?
+  masteredCheckCount Int             @default(0)
+
+  relearnSteps       Int[]           @default([])
+  relearnStepIndex   Int             @default(0)
+  relearnFuzzyStreak Int             @default(0)
+  resumeStage        Int?
+  lapseStreak        Int             @default(0)
+  totalLapses        Int             @default(0)
+  isLeech            Boolean         @default(false)
+
+  version            Int             @default(1)
+  deletedAt          DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  reviewLogs         PoemReviewLog[]
+
+  @@index([profileId, status, nextDueAt])
+  @@index([profileId, updatedAt])
+  @@unique([profileId, presetCode])
+}
+
+model PoemReviewLog {
+  id              String       @id @default(cuid())
+  clientEventId   String       @unique
+  profileId       String
+  profile         ChildProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  poemId          String
+  poem            Poem         @relation(fields: [poemId], references: [id], onDelete: Cascade)
+
+  rating          ReviewRating
+  reviewedAt      DateTime
+  durationSec     Int?
+  assistMode      String?
+  weakLineIndices Int[]        @default([])
+  note            String?
+
+  beforeSnapshot  Json
+  afterSnapshot   Json
+  revertedAt      DateTime?
+  createdAt       DateTime     @default(now())
+
+  @@index([poemId, reviewedAt])
+  @@index([profileId, reviewedAt])
+}
+
+model UserSetting {
+  id                  String   @id @default(cuid())
+  userId              String   @unique
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dailyReviewCap      Int      @default(6)
+  dayCutoffHour       Int      @default(4)
+  spotCheckFirstDays  Int      @default(120)
+  spotCheckLaterDays  Int      @default(180)
+  showPinyinByDefault Boolean  @default(true)
+  parentLockEnabled   Boolean  @default(false)
+  ttsSpeed            Float    @default(0.85)
+  updatedAt           DateTime @updatedAt
+}
