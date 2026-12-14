@@ -149,9 +149,6 @@ fun ReciteScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onBackHome, shape = RoundedCornerShape(10.dp)) {
-                        Text("← 返回")
-                    }
                     if (candidateCount > 1) {
                         OutlinedButton(
                             onClick = { showSwitcherDialog = true },
@@ -159,17 +156,6 @@ fun ReciteScreen(
                         ) {
                             Text("⇄ 切诗 ($candidateCount)")
                         }
-                    }
-                    when {
-                        isPaused -> StatusTag("⏸️ 已暂停排期", PoetryColors.BorderSoft, PoetryColors.Ink3)
-                        isRescue -> StatusTag(
-                            "💧 露珠唤醒 · 明日通过后恢复 ${String.format("%.1f", st.recoveryTargetS ?: 3.0)} 天",
-                            PoetryColors.RescueSoft,
-                            PoetryColors.Rescue
-                        )
-                        isLearning -> StatusTag("🌱 初学跟读 · 已读 ${st.learningReadDays} 天", PoetryColors.WarnSoft, Color(0xFFB86B11))
-                        isGraduated -> StatusTag("🍎 硕果毕业 · 勋章保鲜", PoetryColors.SuccessSoft, PoetryColors.Success)
-                        else -> StatusTag("${growth.icon} ${growth.label} (Lv.${growth.tier})", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
                     }
                 }
 
