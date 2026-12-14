@@ -35,6 +35,18 @@ object PoetryColors {
     val Pinyin = Color(0xFF4F6F69)
     val MaskFill = Color(0xFFEFE7D8)
     val MaskBorder = Color(0xFFCBBBA0)
+
+    // 近 30 天打卡热力图 5 档宣纸高对比度色阶
+    val Heatmap0 = Color(0xFFEAE2D3)
+    val Heatmap0Border = Color(0xFFDDD3C0)
+    val Heatmap1 = Color(0xFFA7DDD0)
+    val Heatmap1Border = Color(0xFF86CBB9)
+    val Heatmap2 = Color(0xFF56B8A3)
+    val Heatmap2Border = Color(0xFF43A38E)
+    val Heatmap3 = Color(0xFF268272)
+    val Heatmap3Border = Color(0xFF1E6B5E)
+    val Heatmap4 = Color(0xFF124D43)
+    val Heatmap4Border = Color(0xFF0D3A33)
 }
 
 private val LightColors = lightColorScheme(

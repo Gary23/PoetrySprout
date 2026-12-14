@@ -2,6 +2,7 @@ package cn.falimora.poetry.ui.home
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -24,6 +26,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,14 +38,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.falimora.poetry.core.algorithm.ActiveSubPhase
-import cn.falimora.poetry.core.algorithm.PoemStatus
 import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.ui.DuePoemItem
 import cn.falimora.poetry.ui.PoetryUiState
 import cn.falimora.poetry.ui.theme.PoetryColors
-import java.time.format.TextStyle
-import java.util.Locale
+import java.time.temporal.ChronoUnit
+
+private val WEEKDAY_CN = arrayOf("一", "二", "三", "四", "五", "六", "日")
 
 @Composable
 fun HomeScreen(
@@ -203,6 +208,11 @@ fun HomeScreen(
                 }
 
                 // 当前初学主线卡片
+                val learningList = uiState.learningPoems
+                var selectedLearningId by rememberSaveable { mutableStateOf<String?>(null) }
+                val currentIdx = learningList.indexOfFirst { it.id == selectedLearningId }.let { if (it >= 0) it else 0 }
+                val currentLearn = learningList.getOrNull(currentIdx)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -217,7 +227,47 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("当前初学主线", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                        Text("脱稿独立背出后开启智能记忆曲线", fontSize = 12.sp, color = PoetryColors.Ink3)
+                        if (learningList.size > 1) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "‹",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PoetryColors.Primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            val prevIdx = (currentIdx - 1 + learningList.size) % learningList.size
+                                            selectedLearningId = learningList[prevIdx].id
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                                Text(
+                                    text = "第 ${currentIdx + 1} / ${learningList.size} 首",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PoetryColors.Ink2
+                                )
+                                Text(
+                                    text = "›",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PoetryColors.Primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            val nextIdx = (currentIdx + 1) % learningList.size
+                                            selectedLearningId = learningList[nextIdx].id
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Text("脱稿独立背出后开启智能记忆曲线", fontSize = 12.sp, color = PoetryColors.Ink3)
+                        }
                     }
                     if (uiState.avgNext3Days >= cap * 0.85) {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -236,7 +286,7 @@ fun HomeScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    if (uiState.learningPoems.isEmpty()) {
+                    if (currentLearn == null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -248,8 +298,17 @@ fun HomeScreen(
                             }
                         }
                     } else {
-                        val firstLearn = uiState.learningPoems.first()
-                        val learnDays = maxOf(firstLearn.learningReadDays, PoetryScheduler.diffNaturalDays(firstLearn.startedAtMs, System.currentTimeMillis()) + 1)
+                        val startedDate = PoetryScheduler.toLogicalDate(
+                            currentLearn.startedAtMs,
+                            uiState.settings.dayCutoffHour
+                        )
+                        val naturalDays = ChronoUnit.DAYS.between(startedDate, uiState.todayLogicalDate).toInt().coerceAtLeast(0) + 1
+                        val learnDays = maxOf(currentLearn.learningReadDays, naturalDays)
+                        val metaLine = listOfNotNull(
+                            currentLearn.dynasty?.takeIf { it.isNotBlank() },
+                            currentLearn.author?.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -262,24 +321,64 @@ fun HomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(firstLearn.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                                    StatusTag("🌱 已读 $learnDays 天 · ${firstLearn.learningReadCount} 遍", PoetryColors.WarnSoft, Color(0xFFB86B11))
+                                    Text(currentLearn.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+                                    StatusTag("🌱 已读 $learnDays 天 · ${currentLearn.learningReadCount} 遍", PoetryColors.WarnSoft, Color(0xFFB86B11))
                                 }
-                                Text(
-                                    text = "${firstLearn.dynasty.orEmpty()} · ${firstLearn.author.orEmpty()}（另有 ${uiState.learningPoems.size - 1} 首初学中）",
-                                    fontSize = 12.sp,
-                                    color = PoetryColors.Ink2
-                                )
+                                if (metaLine.isNotEmpty()) {
+                                    Text(
+                                        text = metaLine,
+                                        fontSize = 12.sp,
+                                        color = PoetryColors.Ink2
+                                    )
+                                }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { onReadPractice(firstLearn.id) }) {
+                                OutlinedButton(onClick = { onReadPractice(currentLearn.id) }) {
                                     Text("今日已熟读")
                                 }
                                 Button(
-                                    onClick = { onOpenRecite(firstLearn.id) },
+                                    onClick = { onOpenRecite(currentLearn.id) },
                                     colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Warn)
                                 ) {
                                     Text("跟读 / 通关", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        if (learningList.size > 1) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(learningList, key = { it.id }) { item ->
+                                    val selected = item.id == currentLearn.id
+                                    val d = PoetryScheduler.toLogicalDate(item.startedAtMs, uiState.settings.dayCutoffHour)
+                                    val days = maxOf(
+                                        item.learningReadDays,
+                                        ChronoUnit.DAYS.between(d, uiState.todayLogicalDate).toInt().coerceAtLeast(0) + 1
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .height(32.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(if (selected) PoetryColors.WarnSoft else PoetryColors.PaperBg)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (selected) PoetryColors.Warn else PoetryColors.Border,
+                                                shape = RoundedCornerShape(99.dp)
+                                            )
+                                            .clickable { selectedLearningId = item.id }
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (selected) "● 《${item.title}》· ${days}天" else "《${item.title}》· ${days}天",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color(0xFF9C5809) else PoetryColors.Ink2
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -326,7 +425,7 @@ fun HomeScreen(
                                 day.count >= cap -> PoetryColors.Warn
                                 else -> Color(0xFFC8E4DF)
                             }
-                            val dayLbl = if (day.offset == 0) "今天" else day.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.CHINA).replace("周", "")
+                            val dayLbl = if (day.offset == 0) "今天" else WEEKDAY_CN[day.date.dayOfWeek.value - 1]
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Bottom,
@@ -349,10 +448,6 @@ fun HomeScreen(
                 }
 
                 // 成长印章小卡
-                val graduatedCount = uiState.poems.count { it.graduatedAtMs != null }
-                val recoveringCount = uiState.poems.count {
-                    it.status == PoemStatus.ACTIVE.name && it.subPhase == ActiveSubPhase.RECOVER.name
-                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -365,8 +460,8 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MiniBadge("🌱", "已加入", "${uiState.poems.size}/155", Modifier.weight(1f))
-                        MiniBadge("🍎", "硕果毕业", "$graduatedCount 首", Modifier.weight(1f))
-                        MiniBadge("💧", "露珠唤醒", "$recoveringCount 首", Modifier.weight(1f))
+                        MiniBadge("🍎", "硕果毕业", "${uiState.graduatedCount} 首", Modifier.weight(1f))
+                        MiniBadge("💧", "露珠唤醒", "${uiState.recoveringCount} 首", Modifier.weight(1f))
                     }
                 }
 
@@ -405,10 +500,9 @@ private fun HeroStatPill(value: String, label: String, valueColor: Color) {
 @Composable
 private fun DueTaskCard(item: DuePoemItem, onStart: () -> Unit) {
     val p = item.poem
-    val st = p.toScheduleState()
-    val growth = PoetryScheduler.deriveGrowthTier(st)
-    val isRescue = st.subPhase == ActiveSubPhase.RECOVER
-    val isGraduated = st.graduatedAtMs != null
+    val growth = item.growthTier
+    val isRescue = item.isRescue
+    val isGraduated = item.isGraduated
     val bgColor = when {
         isRescue -> Color(0xFFFFF7F5)
         isGraduated -> Color(0xFFF4FBF6)
@@ -455,9 +549,9 @@ private fun DueTaskCard(item: DuePoemItem, onStart: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = when {
-                        isRescue -> "唤醒确认后恢复 ${String.format("%.1f", st.recoveryTargetS ?: 3.0)} 天周期"
-                        isGraduated -> "已获毕业勋章 · 稳定性 ${String.format("%.0f", st.stability)} 天"
-                        else -> "Lv.${growth.tier} · 稳定性 ${String.format("%.1f", st.stability)} 天"
+                        isRescue -> "唤醒确认后恢复 ${String.format("%.1f", item.recoveryTargetS ?: 3.0)} 天周期"
+                        isGraduated -> "已获毕业勋章 · 稳定性 ${String.format("%.0f", item.stability)} 天"
+                        else -> "Lv.${growth.tier} · 稳定性 ${String.format("%.1f", item.stability)} 天"
                     },
                     fontSize = 12.sp,
                     color = PoetryColors.Ink2

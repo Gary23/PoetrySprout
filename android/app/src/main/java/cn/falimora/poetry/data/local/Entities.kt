@@ -1,14 +1,17 @@
 package cn.falimora.poetry.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
+import cn.falimora.poetry.BuildConfig
 import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.PoemStatus
 import cn.falimora.poetry.core.algorithm.ScheduleState
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
+@Immutable
 @Entity(tableName = "poems")
 data class PoemEntity(
     @PrimaryKey val id: String,
@@ -88,6 +91,7 @@ data class PoemEntity(
     )
 }
 
+@Immutable
 @Entity(tableName = "review_logs")
 data class ReviewLogEntity(
     @PrimaryKey val id: String,
@@ -107,6 +111,7 @@ data class ReviewLogEntity(
     val synced: Boolean = false
 )
 
+@Immutable
 @Entity(tableName = "app_settings")
 data class AppSettingsEntity(
     @PrimaryKey val id: Int = 1,
@@ -121,31 +126,36 @@ data class AppSettingsEntity(
     val showPinyinByDefault: Boolean = true,
     val parentLockEnabled: Boolean = false,
     val ttsSpeed: Float = 0.85f,
-    val serverBaseUrl: String = "https://poetry.falimora.cn",
+    val serverBaseUrl: String = BuildConfig.DEFAULT_SERVER_BASE_URL,
     val lastSyncAtMs: Long? = null
 )
 
 class PoetryTypeConverters {
-    private val gson = Gson()
-
     @TypeConverter
     fun fromStringList(value: List<String>): String = gson.toJson(value)
 
     @TypeConverter
     fun toStringList(value: String): List<String> =
-        gson.fromJson(value, object : TypeToken<List<String>>() {}.type) ?: emptyList()
+        gson.fromJson(value, STRING_LIST_TYPE) ?: emptyList()
 
     @TypeConverter
     fun fromNestedStringList(value: List<List<String>>): String = gson.toJson(value)
 
     @TypeConverter
     fun toNestedStringList(value: String): List<List<String>> =
-        gson.fromJson(value, object : TypeToken<List<List<String>>>() {}.type) ?: emptyList()
+        gson.fromJson(value, NESTED_STRING_LIST_TYPE) ?: emptyList()
 
     @TypeConverter
     fun fromIntList(value: List<Int>): String = gson.toJson(value)
 
     @TypeConverter
     fun toIntList(value: String): List<Int> =
-        gson.fromJson(value, object : TypeToken<List<Int>>() {}.type) ?: emptyList()
+        gson.fromJson(value, INT_LIST_TYPE) ?: emptyList()
+
+    companion object {
+        private val gson = Gson()
+        private val STRING_LIST_TYPE = object : TypeToken<List<String>>() {}.type
+        private val NESTED_STRING_LIST_TYPE = object : TypeToken<List<List<String>>>() {}.type
+        private val INT_LIST_TYPE = object : TypeToken<List<Int>>() {}.type
+    }
 }

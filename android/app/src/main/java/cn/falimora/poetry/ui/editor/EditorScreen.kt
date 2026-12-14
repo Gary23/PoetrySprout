@@ -29,6 +29,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.falimora.poetry.core.pinyin.PinyinHelper
+import cn.falimora.poetry.data.local.IndexedPresetPoem
 import cn.falimora.poetry.data.local.PoemEntity
 import cn.falimora.poetry.data.local.PresetPoem
 import cn.falimora.poetry.ui.home.StatusTag
@@ -52,7 +55,7 @@ import cn.falimora.poetry.ui.theme.PoetryColors
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditorScreen(
-    presets: List<PresetPoem>,
+    presets: List<IndexedPresetPoem>,
     existingPoems: List<PoemEntity>,
     onImportPreset: (PresetPoem) -> Unit,
     onSaveCustom: (String, String?, String?, List<String>, List<List<String>>, String?, List<String>) -> Unit
@@ -113,32 +116,36 @@ private fun ModeSwitchTab(label: String, selected: Boolean, onClick: () -> Unit)
 
 @Composable
 private fun PresetCatalogPane(
-    presets: List<PresetPoem>,
+    presets: List<IndexedPresetPoem>,
     existingPoems: List<PoemEntity>,
     onImportPreset: (PresetPoem) -> Unit
 ) {
     var filter by remember { mutableStateOf("ALL") } // ALL / P1 / P2 / TB113
     var query by remember { mutableStateOf("") }
-    var selectedCode by remember { mutableStateOf(presets.firstOrNull()?.presetCode) }
+    var selectedCode by remember { mutableStateOf(presets.firstOrNull()?.poem?.presetCode) }
 
     val importedCodes = remember(existingPoems) { existingPoems.mapNotNull { it.presetCode }.toSet() }
     val filtered = remember(presets, filter, query) {
         val kw = query.trim().lowercase()
-        presets.filter { p ->
+        presets.filter { item ->
+            val p = item.poem
             val matchFilter = when (filter) {
                 "P1" -> p.part == "必背75首"
                 "P2" -> p.part == "拓展80首"
                 "TB113" -> p.inTextbook113
                 else -> true
             }
-            val matchQuery = kw.isEmpty() ||
-                p.title.lowercase().contains(kw) ||
-                p.author.lowercase().contains(kw) ||
-                p.contentLines.joinToString("").lowercase().contains(kw)
+            val matchQuery = kw.isEmpty() || item.searchKey.contains(kw)
             matchFilter && matchQuery
         }
     }
-    val selectedPreset = filtered.find { it.presetCode == selectedCode } ?: filtered.firstOrNull()
+    val selectedPreset = remember(filtered, selectedCode) {
+        (filtered.find { it.poem.presetCode == selectedCode } ?: filtered.firstOrNull())?.poem
+    }
+    val previewScrollState = rememberScrollState()
+    LaunchedEffect(selectedPreset?.presetCode) {
+        previewScrollState.scrollTo(0)
+    }
 
     Row(
         modifier = Modifier.fillMaxSize(),
@@ -175,7 +182,8 @@ private fun PresetCatalogPane(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filtered, key = { it.presetCode }) { p ->
+                items(filtered, key = { it.poem.presetCode }) { item ->
+                    val p = item.poem
                     val isImported = p.presetCode in importedCodes
                     val isSelected = p.presetCode == selectedPreset?.presetCode
                     Row(
@@ -222,7 +230,10 @@ private fun PresetCatalogPane(
         ) {
             if (selectedPreset == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("没有匹配的古诗", color = PoetryColors.Ink3)
+                    Text(
+                        text = if (presets.isEmpty()) "正在加载 155 首预置词库..." else "没有匹配的古诗",
+                        color = PoetryColors.Ink3
+                    )
                 }
             } else {
                 val alreadyIn = selectedPreset.presetCode in importedCodes
@@ -230,7 +241,7 @@ private fun PresetCatalogPane(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(previewScrollState),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
@@ -318,10 +329,11 @@ private fun FreeEditorPane(
     val polyOverrides = remember { mutableStateMapOf<String, String>() }
     var activePopoverKey by remember { mutableStateOf<String?>(null) }
 
+    val indexReady by PinyinHelper.indexReady.collectAsState()
     val lines = remember(rawContent) {
         rawContent.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
     }
-    val autoPinyins = remember(lines) { PinyinHelper.annotateLines(lines) }
+    val autoPinyins = remember(lines, indexReady) { PinyinHelper.annotateLines(lines) }
 
     Row(
         modifier = Modifier.fillMaxSize(),

@@ -7,7 +7,8 @@ import java.util.Locale
 
 class PoemTtsPlayer(context: Context) {
     private var tts: TextToSpeech? = null
-    private var ready = false
+    @Volatile private var ready = false
+    @Volatile private var speaking = false
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -30,11 +31,14 @@ class PoemTtsPlayer(context: Context) {
             onFinished()
             return
         }
-        if (!ready) {
+        if (!ready || lines.isEmpty()) {
+            speaking = false
             onFinished()
             return
         }
+        // 即将朗读时保留无条件 engine.stop()，防止非末句 onError/队列残留导致新旧音频重叠
         engine.stop()
+        speaking = true
         engine.setSpeechRate(speed)
 
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -45,6 +49,7 @@ class PoemTtsPlayer(context: Context) {
 
             override fun onDone(utteranceId: String?) {
                 if (utteranceId == "line_${lines.lastIndex}") {
+                    speaking = false
                     onLineChanged(-1)
                     onFinished()
                 }
@@ -52,6 +57,8 @@ class PoemTtsPlayer(context: Context) {
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                speaking = false
+                engine.stop()
                 onLineChanged(-1)
                 onFinished()
             }
@@ -65,10 +72,13 @@ class PoemTtsPlayer(context: Context) {
     }
 
     fun stop() {
+        if (!speaking) return
+        speaking = false
         tts?.stop()
     }
 
     fun release() {
+        speaking = false
         tts?.stop()
         tts?.shutdown()
         tts = null

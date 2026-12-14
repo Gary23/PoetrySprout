@@ -53,6 +53,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+private val LOG_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+private data class CurvePoint(
+    val dipRatio: Float,
+    val color: Color
+)
+
 @Composable
 fun LibraryScreen(
     poems: List<PoemEntity>,
@@ -130,6 +137,25 @@ fun LibraryScreen(
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filtered, key = { it.id }) { p ->
                         val active = p.id == selectedPoem?.id
+                        val (subLabel, badgeInfo) = remember(p.id, p.version, p.updatedAtMs) {
+                            val st = p.toScheduleState()
+                            val growth = PoetryScheduler.deriveGrowthTier(st)
+                            val label = when {
+                                p.status == PoemStatus.LEARNING.name -> "初学跟读 · 已读 ${p.learningReadDays} 天"
+                                p.status == PoemStatus.PAUSED.name -> "已暂停"
+                                st.subPhase == ActiveSubPhase.RECOVER -> "💧 露珠唤醒中"
+                                st.graduatedAtMs != null -> "🍎 硕果毕业 · S=${String.format("%.0f", st.stability)}天"
+                                else -> "${growth.icon} ${growth.label} · S=${String.format("%.1f", st.stability)}天"
+                            }
+                            val badge = when {
+                                p.status == PoemStatus.LEARNING.name -> Triple("初学中", PoetryColors.WarnSoft, Color(0xFFB86B11))
+                                p.status == PoemStatus.PAUSED.name -> Triple("已暂停", PoetryColors.BorderSoft, PoetryColors.Ink3)
+                                st.subPhase == ActiveSubPhase.RECOVER -> Triple("唤醒中", PoetryColors.RescueSoft, PoetryColors.Rescue)
+                                st.graduatedAtMs != null -> Triple("已毕业", PoetryColors.SuccessSoft, PoetryColors.Success)
+                                else -> Triple(growth.label, PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
+                            }
+                            label to badge
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -144,12 +170,12 @@ fun LibraryScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(p.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
                                 Text(
-                                    text = "${p.author.orEmpty()} · ${statusLabel(p)}",
+                                    text = "${p.author.orEmpty()} · $subLabel",
                                     fontSize = 11.sp,
                                     color = PoetryColors.Ink2
                                 )
                             }
-                            PoemStatusBadge(p)
+                            StatusTag(badgeInfo.first, badgeInfo.second, badgeInfo.third)
                         }
                     }
                 }
@@ -175,8 +201,44 @@ fun LibraryScreen(
                 val poemLogs = remember(logs, selectedPoem.id) {
                     logs.filter { it.poemId == selectedPoem.id }.sortedBy { it.reviewedAtMs }
                 }
-                val cfg = AlgoConfig(settings.dayCutoffHour, settings.targetRetention, settings.maxIntervalDays)
-                val retention = PoetryScheduler.estimateRetentionPercent(selectedPoem.toScheduleState(), System.currentTimeMillis(), cfg)
+                val curvePoints = remember(poemLogs) {
+                    poemLogs.map { log ->
+                        val parsedR = runCatching {
+                            val obj = JsonParser.parseString(log.afterSnapshotJson).asJsonObject
+                            val el = obj.get("retrievabilityAtReview")
+                            if (el != null && !el.isJsonNull) el.asFloat else null
+                        }.getOrNull()
+                        val dipRatio = if (parsedR != null) {
+                            (1f - parsedR).coerceIn(0.03f, 0.85f)
+                        } else {
+                            when (log.rating) {
+                                "FORGOT" -> 0.72f
+                                "FUZZY" -> 0.45f
+                                "READ_PRACTICE", "FIRST_RECITED" -> 0.10f
+                                else -> 0.16f
+                            }
+                        }
+                        val eff = log.effectiveRating ?: log.rating
+                        val pointColor = when (eff) {
+                            "FORGOT" -> PoetryColors.Rescue
+                            "FUZZY" -> PoetryColors.Warn
+                            "READ_PRACTICE", "FIRST_RECITED" -> Color(0xFFB86B11)
+                            else -> PoetryColors.Primary
+                        }
+                        CurvePoint(dipRatio = dipRatio, color = pointColor)
+                    }
+                }
+                val retention = remember(
+                    selectedPoem.id,
+                    selectedPoem.version,
+                    selectedPoem.updatedAtMs,
+                    settings.dayCutoffHour,
+                    settings.targetRetention,
+                    settings.maxIntervalDays
+                ) {
+                    val cfg = AlgoConfig(settings.dayCutoffHour, settings.targetRetention, settings.maxIntervalDays)
+                    PoetryScheduler.estimateRetentionPercent(selectedPoem.toScheduleState(), System.currentTimeMillis(), cfg)
+                }
 
                 // 头部与操作
                 Row(
@@ -227,7 +289,7 @@ fun LibraryScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     MemoryCurveCanvas(
-                        logs = poemLogs,
+                        points = curvePoints,
                         currentRetention = retention,
                         targetRetention = settings.targetRetention,
                         isRecovering = selectedPoem.subPhase == ActiveSubPhase.RECOVER.name,
@@ -250,12 +312,16 @@ fun LibraryScreen(
                     }
                 }
 
+                val zone = remember { ZoneId.systemDefault() }
+                val reversedLogs = remember(poemLogs) { poemLogs.reversed() }
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(poemLogs.reversed(), key = { it.id }) { log ->
-                        val fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
+                    items(reversedLogs, key = { it.id }) { log ->
+                        val timeStr = remember(log.id, log.reviewedAtMs) {
+                            LOG_TIME_FMT.format(Instant.ofEpochMilli(log.reviewedAtMs).atZone(zone))
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -266,7 +332,7 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${fmt.format(Instant.ofEpochMilli(log.reviewedAtMs))}  ·  ${ratingCn(log.rating)}",
+                                text = "$timeStr  ·  ${ratingCn(log.rating)}",
                                 fontSize = 12.sp,
                                 color = PoetryColors.Ink
                             )
@@ -286,12 +352,15 @@ fun LibraryScreen(
 
 @Composable
 private fun MemoryCurveCanvas(
-    logs: List<ReviewLogEntity>,
+    points: List<CurvePoint>,
     currentRetention: Int,
     targetRetention: Double,
     isRecovering: Boolean,
     modifier: Modifier
 ) {
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) }
+    val curvePath = remember { Path() }
+
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -309,7 +378,7 @@ private fun MemoryCurveCanvas(
             start = Offset(padL, yTarget),
             end = Offset(w - padR, yTarget),
             strokeWidth = 2f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+            pathEffect = dashEffect
         )
         // 底轴
         drawLine(
@@ -319,55 +388,32 @@ private fun MemoryCurveCanvas(
             strokeWidth = 2f
         )
 
-        if (logs.isEmpty()) return@Canvas
+        if (points.isEmpty()) return@Canvas
 
-        val segments = logs.size.coerceAtLeast(1)
+        val segments = points.size.coerceAtLeast(1)
         val stepW = usableW / (segments + 0.4f)
-        val path = Path()
+        curvePath.reset()
         var curX = padL
-        path.moveTo(curX, padT)
+        curvePath.moveTo(curX, padT)
 
-        logs.forEachIndexed { idx, log ->
+        points.forEachIndexed { idx, pt ->
             val nextX = padL + (idx + 1) * stepW
-            val parsedR = runCatching {
-                val obj = JsonParser.parseString(log.afterSnapshotJson).asJsonObject
-                val el = obj.get("retrievabilityAtReview")
-                if (el != null && !el.isJsonNull) el.asFloat else null
-            }.getOrNull()
-
-            val dipRatio = if (parsedR != null) {
-                (1f - parsedR).coerceIn(0.03f, 0.85f)
-            } else {
-                when (log.rating) {
-                    "FORGOT" -> 0.72f
-                    "FUZZY" -> 0.45f
-                    "READ_PRACTICE", "FIRST_RECITED" -> 0.10f
-                    else -> 0.16f
-                }
-            }
-            val dipY = padT + usableH * dipRatio
+            val dipY = padT + usableH * pt.dipRatio
             val ctrlX = (curX + nextX) / 2f
-            path.quadraticTo(ctrlX, dipY + 6f, nextX, dipY)
+            curvePath.quadraticTo(ctrlX, dipY + 6f, nextX, dipY)
 
-            val eff = log.effectiveRating ?: log.rating
-            val pointColor = when (eff) {
-                "FORGOT" -> PoetryColors.Rescue
-                "FUZZY" -> PoetryColors.Warn
-                "READ_PRACTICE", "FIRST_RECITED" -> Color(0xFFB86B11)
-                else -> PoetryColors.Primary
-            }
-            drawCircle(color = pointColor, radius = 6f, center = Offset(nextX, dipY))
+            drawCircle(color = pt.color, radius = 6f, center = Offset(nextX, dipY))
 
-            path.lineTo(nextX + 2f, padT + 4f)
+            curvePath.lineTo(nextX + 2f, padT + 4f)
             curX = nextX + 2f
         }
 
         val endX = (w - padR).coerceAtLeast(curX + 20f)
         val curY = padT + usableH * (1f - currentRetention / 100f)
-        path.quadraticTo((curX + endX) / 2f, curY, endX, curY)
+        curvePath.quadraticTo((curX + endX) / 2f, curY, endX, curY)
 
         drawPath(
-            path = path,
+            path = curvePath,
             color = if (isRecovering) PoetryColors.Rescue else PoetryColors.Primary,
             style = Stroke(width = 4.5f, cap = StrokeCap.Round)
         )
@@ -379,18 +425,6 @@ private fun MemoryCurveCanvas(
     }
 }
 
-private fun statusLabel(p: PoemEntity): String {
-    val st = p.toScheduleState()
-    val growth = PoetryScheduler.deriveGrowthTier(st)
-    return when {
-        p.status == PoemStatus.LEARNING.name -> "初学跟读 · 已读 ${p.learningReadDays} 天"
-        p.status == PoemStatus.PAUSED.name -> "已暂停"
-        st.subPhase == ActiveSubPhase.RECOVER -> "💧 露珠唤醒中"
-        st.graduatedAtMs != null -> "🍎 硕果毕业 · S=${String.format("%.0f", st.stability)}天"
-        else -> "${growth.icon} ${growth.label} · S=${String.format("%.1f", st.stability)}天"
-    }
-}
-
 private fun ratingCn(r: String): String = when (r) {
     "READ_PRACTICE" -> "初学每日熟读打卡"
     "FIRST_RECITED" -> "首次独立背诵通关 → 开启 FSRS 曲线"
@@ -399,20 +433,6 @@ private fun ratingCn(r: String): String = when (r) {
     "FUZZY" -> "有点模糊（触发唤醒巩固）"
     "FORGOT" -> "忘记了（当场唤醒 + 柔性恢复）"
     else -> r
-}
-
-@Composable
-private fun PoemStatusBadge(p: PoemEntity) {
-    val st = p.toScheduleState()
-    val growth = PoetryScheduler.deriveGrowthTier(st)
-    val (text, bg, fg) = when {
-        p.status == PoemStatus.LEARNING.name -> Triple("初学中", PoetryColors.WarnSoft, Color(0xFFB86B11))
-        p.status == PoemStatus.PAUSED.name -> Triple("已暂停", PoetryColors.BorderSoft, PoetryColors.Ink3)
-        st.subPhase == ActiveSubPhase.RECOVER -> Triple("唤醒中", PoetryColors.RescueSoft, PoetryColors.Rescue)
-        st.graduatedAtMs != null -> Triple("已毕业", PoetryColors.SuccessSoft, PoetryColors.Success)
-        else -> Triple(growth.label, PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
-    }
-    StatusTag(text, bg, fg)
 }
 
 @Composable

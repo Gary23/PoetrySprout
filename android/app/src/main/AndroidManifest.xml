@@ -10,6 +10,7 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.PoetrySprout"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="true">
 
         <!-- 强制锁定安卓平板横屏（支持正反横屏旋转，彻底禁止竖屏） -->

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -24,10 +26,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,13 +41,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.falimora.poetry.core.algorithm.PoemStatus
-import cn.falimora.poetry.core.algorithm.PoetryScheduler
+import cn.falimora.poetry.BuildConfig
 import cn.falimora.poetry.data.local.AppSettingsEntity
+import cn.falimora.poetry.ui.HeatmapDayDetail
 import cn.falimora.poetry.ui.PoetryUiState
 import cn.falimora.poetry.ui.home.StatusTag
 import cn.falimora.poetry.ui.theme.PoetryColors
-import java.time.LocalDate
 import kotlin.math.roundToInt
 
 @Composable
@@ -52,14 +55,14 @@ fun StatsScreen(
     cloudEmail: String?,
     syncing: Boolean,
     onUpdateSettings: ((AppSettingsEntity) -> AppSettingsEntity) -> Unit,
-    onCloudLogin: (String, String, Boolean) -> Unit,
+    onCloudLogin: (String, String, Boolean, String?) -> Unit,
     onCloudLogout: () -> Unit,
-    onSyncNow: () -> Unit
+    onSyncNow: (String?) -> Unit
 ) {
     val s = uiState.settings
-    val graduated = uiState.poems.count { it.graduatedAtMs != null }
-    val activeCount = uiState.poems.count { it.status == PoemStatus.ACTIVE.name }
-    val learning = uiState.poems.count { it.status == PoemStatus.LEARNING.name }
+    val graduated = uiState.graduatedCount
+    val activeCount = uiState.activeCount
+    val learning = uiState.learningPoems.size
 
     var emailInput by remember { mutableStateOf("") }
     var pwdInput by remember { mutableStateOf("") }
@@ -95,46 +98,73 @@ fun StatsScreen(
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
-                Text("近 30 天打卡热力图", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("近 30 天打卡热力图", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("少", fontSize = 10.sp, color = PoetryColors.Ink3)
+                        HeatmapLegendDot(PoetryColors.Heatmap0, PoetryColors.Heatmap0Border)
+                        HeatmapLegendDot(PoetryColors.Heatmap1, PoetryColors.Heatmap1Border)
+                        HeatmapLegendDot(PoetryColors.Heatmap2, PoetryColors.Heatmap2Border)
+                        HeatmapLegendDot(PoetryColors.Heatmap3, PoetryColors.Heatmap3Border)
+                        HeatmapLegendDot(PoetryColors.Heatmap4, PoetryColors.Heatmap4Border)
+                        Text("多", fontSize = 10.sp, color = PoetryColors.Ink3)
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
 
-                val today = LocalDate.now()
-                val logDateCounts = remember(uiState.validLogs) {
-                    uiState.validLogs.groupingBy {
-                        PoetryScheduler.toLogicalDate(it.reviewedAtMs, s.dayCutoffHour)
-                    }.eachCount()
+                val heatmapDays = uiState.heatmap30Days
+                var selectedDateIso by rememberSaveable { mutableStateOf<String?>(null) }
+                val selectedDay = remember(heatmapDays, selectedDateIso) {
+                    heatmapDays.find { it.date.toString() == selectedDateIso } ?: heatmapDays.lastOrNull()
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (row in 0..1) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (col in 0..14) {
-                                val dayOffset = 29 - (row * 15 + col)
-                                val d = today.minusDays(dayOffset.toLong())
-                                val cnt = logDateCounts[d] ?: 0
-                                val color = when {
-                                    cnt == 0 -> Color(0xFFEDE6D8)
-                                    cnt == 1 -> Color(0xFFCBE7E0)
-                                    cnt <= 3 -> Color(0xFF82C7B9)
-                                    cnt <= 5 -> PoetryColors.Primary
-                                    else -> PoetryColors.PrimaryDark
+
+                if (heatmapDays.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (row in 0..1) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                for (col in 0..14) {
+                                    val idx = row * 15 + col
+                                    val day = heatmapDays.getOrNull(idx)
+                                    if (day != null) {
+                                        val (fillColor, baseBorder) = heatmapColorsForCount(day.totalCount)
+                                        val isSelected = selectedDay?.date == day.date
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(fillColor)
+                                                .border(
+                                                    width = if (isSelected) 2.dp else 1.dp,
+                                                    color = if (isSelected) PoetryColors.Warn else baseBorder,
+                                                    shape = RoundedCornerShape(6.dp)
+                                                )
+                                                .clickable { selectedDateIso = day.date.toString() }
+                                        )
+                                    } else {
+                                        Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
+                                    }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(color)
-                                )
                             }
                         }
+                    }
+
+                    if (selectedDay != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HeatmapDetailCard(day = selectedDay, isToday = selectedDay.date == uiState.todayLogicalDate)
                     }
                 }
             }
 
             // 重点难诗与易错句榜
-            val leeches = remember(uiState.poems) {
-                uiState.poems.filter { it.isLeech || it.totalLapses > 0 }.sortedByDescending { it.totalLapses }.take(6)
-            }
+            val leeches = uiState.leechPoems
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -216,15 +246,22 @@ fun StatsScreen(
                 }
             }
 
-            // 每日复习上限滑块
+            // 每日复习上限滑块（拖动仅更新本地状态，松手时落库）
+            var sliderCap by remember(s.dailyReviewCap) { mutableStateOf(s.dailyReviewCap.toFloat()) }
             Column {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("每日建议复习上限", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${s.dailyReviewCap} 首/天", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Primary)
+                    Text("${sliderCap.roundToInt()} 首/天", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Primary)
                 }
                 Slider(
-                    value = s.dailyReviewCap.toFloat(),
-                    onValueChange = { v -> onUpdateSettings { it.copy(dailyReviewCap = v.roundToInt()) } },
+                    value = sliderCap,
+                    onValueChange = { sliderCap = it },
+                    onValueChangeFinished = {
+                        val target = sliderCap.roundToInt()
+                        if (target != s.dailyReviewCap) {
+                            onUpdateSettings { it.copy(dailyReviewCap = target) }
+                        }
+                    },
                     valueRange = 3f..15f,
                     steps = 11
                 )
@@ -280,16 +317,52 @@ fun StatsScreen(
                     Text("☁️ 阿里云私有后端同步", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.PrimaryDark)
                     StatusTag(if (cloudEmail != null) "已登录" else "离线本地", PoetryColors.CardBg, PoetryColors.PrimaryDark)
                 }
+                val trimmedUrl = serverUrlInput.trim().trimEnd('/')
+                val isUrlValid = trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://")
+                val hasUnsavedUrl = trimmedUrl != s.serverBaseUrl
+                val pendingValidUrl = if (hasUnsavedUrl && isUrlValid) trimmedUrl else null
+
                 OutlinedTextField(
                     value = serverUrlInput,
-                    onValueChange = {
-                        serverUrlInput = it
-                        onUpdateSettings { cur -> cur.copy(serverBaseUrl = it.trim()) }
-                    },
-                    label = { Text("服务器地址（HTTPS / 隧道）", fontSize = 11.sp) },
+                    onValueChange = { serverUrlInput = it },
+                    label = { Text("服务器地址（支持 HTTP / HTTPS）", fontSize = 11.sp) },
+                    isError = serverUrlInput.isNotBlank() && !isUrlValid,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (serverUrlInput.isNotBlank() && !isUrlValid) {
+                    Text(
+                        text = "请输入以 http:// 或 https:// 开头的有效地址",
+                        fontSize = 11.sp,
+                        color = PoetryColors.Rescue
+                    )
+                }
+                if (hasUnsavedUrl || trimmedUrl != BuildConfig.DEFAULT_SERVER_BASE_URL) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasUnsavedUrl) {
+                            OutlinedButton(
+                                onClick = { onUpdateSettings { it.copy(serverBaseUrl = trimmedUrl) } },
+                                enabled = isUrlValid
+                            ) {
+                                Text("保存地址", fontSize = 12.sp)
+                            }
+                        }
+                        if (trimmedUrl != BuildConfig.DEFAULT_SERVER_BASE_URL) {
+                            TextButton(
+                                onClick = {
+                                    serverUrlInput = BuildConfig.DEFAULT_SERVER_BASE_URL
+                                    onUpdateSettings { it.copy(serverBaseUrl = BuildConfig.DEFAULT_SERVER_BASE_URL) }
+                                }
+                            ) {
+                                Text("恢复默认", fontSize = 12.sp, color = PoetryColors.PrimaryDark)
+                            }
+                        }
+                    }
+                }
 
                 if (cloudEmail == null) {
                     OutlinedTextField(
@@ -309,16 +382,16 @@ fun StatsScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { onCloudLogin(emailInput, pwdInput, false) },
-                            enabled = emailInput.isNotBlank() && pwdInput.length >= 6,
+                            onClick = { onCloudLogin(emailInput, pwdInput, false, pendingValidUrl) },
+                            enabled = emailInput.isNotBlank() && pwdInput.length >= 6 && isUrlValid,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
                         ) {
                             Text("登录同步")
                         }
                         OutlinedButton(
-                            onClick = { onCloudLogin(emailInput, pwdInput, true) },
-                            enabled = emailInput.isNotBlank() && pwdInput.length >= 6,
+                            onClick = { onCloudLogin(emailInput, pwdInput, true, pendingValidUrl) },
+                            enabled = emailInput.isNotBlank() && pwdInput.length >= 6 && isUrlValid,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("新注册")
@@ -328,8 +401,8 @@ fun StatsScreen(
                     Text("当前账号：$cloudEmail", fontSize = 12.sp, color = PoetryColors.Ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = onSyncNow,
-                            enabled = !syncing,
+                            onClick = { onSyncNow(pendingValidUrl) },
+                            enabled = !syncing && isUrlValid,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
                         ) {
@@ -357,5 +430,66 @@ private fun KpiBox(value: String, label: String, color: Color, modifier: Modifie
     ) {
         Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = color)
         Text(label, fontSize = 11.sp, color = PoetryColors.Ink3)
+    }
+}
+
+private fun heatmapColorsForCount(count: Int): Pair<Color, Color> = when {
+    count <= 0 -> PoetryColors.Heatmap0 to PoetryColors.Heatmap0Border
+    count == 1 -> PoetryColors.Heatmap1 to PoetryColors.Heatmap1Border
+    count <= 3 -> PoetryColors.Heatmap2 to PoetryColors.Heatmap2Border
+    count <= 5 -> PoetryColors.Heatmap3 to PoetryColors.Heatmap3Border
+    else -> PoetryColors.Heatmap4 to PoetryColors.Heatmap4Border
+}
+
+@Composable
+private fun HeatmapLegendDot(fill: Color, border: Color) {
+    Box(
+        modifier = Modifier
+            .size(12.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(fill)
+            .border(1.dp, border, RoundedCornerShape(3.dp))
+    )
+}
+
+@Composable
+private fun HeatmapDetailCard(day: HeatmapDayDetail, isToday: Boolean) {
+    val dateHeader = if (isToday) "${day.date}（今天）" else day.date.toString()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(PoetryColors.PaperBg)
+            .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (day.totalCount == 0) {
+            Text(
+                text = "$dateHeader · 当日暂无有效打卡记录",
+                fontSize = 12.sp,
+                color = PoetryColors.Ink3
+            )
+        } else {
+            val parts = buildList {
+                if (day.readPracticeCount > 0) add("熟读 ${day.readPracticeCount}")
+                if (day.formalReviewCount > 0) add("复习 ${day.formalReviewCount}")
+            }.joinToString(" · ")
+            Text(
+                text = "$dateHeader · 有效打卡 ${day.totalCount} 次（$parts）",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = PoetryColors.Ink
+            )
+            if (day.poemTitles.isNotEmpty()) {
+                val preview = day.poemTitles.take(5).joinToString("") { "《$it》" }
+                val suffix = if (day.poemTitles.size > 5) " 等共 ${day.poemTitles.size} 首" else ""
+                Text(
+                    text = "涉及古诗：$preview$suffix",
+                    fontSize = 11.sp,
+                    color = PoetryColors.Ink2
+                )
+            }
+        }
     }
 }

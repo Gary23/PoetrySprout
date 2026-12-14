@@ -16,6 +16,7 @@ dist/
 android/.gradle/
 android/.kotlin/
 android/local.properties
+android/keystore.properties
 **/build/
 *.apk
 *.aab

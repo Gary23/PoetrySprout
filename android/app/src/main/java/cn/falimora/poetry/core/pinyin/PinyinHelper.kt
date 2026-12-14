@@ -1,6 +1,9 @@
 package cn.falimora.poetry.core.pinyin
 
 import cn.falimora.poetry.data.local.PresetPoem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 离线古诗注音与多音字候选引擎：
@@ -8,7 +11,11 @@ import cn.falimora.poetry.data.local.PresetPoem
  */
 object PinyinHelper {
 
-    private val charToDefaultPinyin = mutableMapOf<Char, String>()
+    @Volatile
+    private var charToDefaultPinyin: Map<Char, String> = emptyMap()
+
+    private val _indexReady = MutableStateFlow(false)
+    val indexReady: StateFlow<Boolean> = _indexReady.asStateFlow()
 
     val polyphoneCandidates: Map<Char, List<String>> = mapOf(
         '行' to listOf("xíng", "háng"),
@@ -55,18 +62,24 @@ object PinyinHelper {
     private val punctSet = setOf('，', '。', '！', '？', '、', '；', '：', '“', '”', '‘', '’', '（', '）', '《', '》', '·', ' ')
 
     fun indexFromPresets(presets: List<PresetPoem>) {
-        if (charToDefaultPinyin.isNotEmpty()) return
+        if (charToDefaultPinyin.isNotEmpty()) {
+            _indexReady.value = true
+            return
+        }
+        val built = HashMap<Char, String>(2048)
         for (poem in presets) {
             poem.contentLines.forEachIndexed { li, line ->
                 val pys = poem.pinyinLines.getOrNull(li) ?: return@forEachIndexed
                 line.forEachIndexed { ci, ch ->
                     val py = pys.getOrNull(ci).orEmpty()
-                    if (py.isNotBlank() && !charToDefaultPinyin.containsKey(ch)) {
-                        charToDefaultPinyin[ch] = py
+                    if (py.isNotBlank() && !built.containsKey(ch)) {
+                        built[ch] = py
                     }
                 }
             }
         }
+        charToDefaultPinyin = built
+        _indexReady.value = true
     }
 
     fun isPunctuation(ch: Char): Boolean = ch in punctSet

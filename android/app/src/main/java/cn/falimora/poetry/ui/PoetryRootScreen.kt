@@ -51,18 +51,45 @@ import cn.falimora.poetry.ui.library.LibraryScreen
 import cn.falimora.poetry.ui.recite.ReciteScreen
 import cn.falimora.poetry.ui.stats.StatsScreen
 import cn.falimora.poetry.ui.theme.PoetryColors
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private val NAV_ITEMS: List<Pair<AppTab, ImageVector>> = listOf(
+    AppTab.HOME to Icons.Rounded.Today,
+    AppTab.RECITE to Icons.Rounded.AutoStories,
+    AppTab.EDITOR to Icons.Rounded.EditNote,
+    AppTab.LIBRARY to Icons.Rounded.Book,
+    AppTab.STATS to Icons.Rounded.Insights
+)
 
 @Composable
 fun PoetryRootScreen(viewModel: PoetryViewModel) {
-    val uiState by viewModel.uiState.collectAsState()
-    val currentTab by viewModel.currentTab.collectAsState()
-    val activeReciteId by viewModel.activeRecitePoemId.collectAsState()
-    val reciteSession by viewModel.reciteSession.collectAsState()
-    val speakingLine by viewModel.speakingLineIndex.collectAsState()
-    val toast by viewModel.toast.collectAsState()
-    val cloudEmail by viewModel.cloudEmail.collectAsState()
-    val syncing by viewModel.syncing.collectAsState()
+    Scaffold(
+        containerColor = PoetryColors.PaperBg,
+        snackbarHost = { PoetrySnackbarHost(viewModel = viewModel) }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(PoetryColors.PaperBg)
+        ) {
+            NavigationRailContainer(viewModel = viewModel)
 
+            MainTabContent(
+                viewModel = viewModel,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 24.dp, vertical = 18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PoetrySnackbarHost(viewModel: PoetryViewModel) {
+    val toast by viewModel.toast.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(toast) {
@@ -79,93 +106,120 @@ fun PoetryRootScreen(viewModel: PoetryViewModel) {
         viewModel.clearToast()
     }
 
-    Scaffold(
-        containerColor = PoetryColors.PaperBg,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { innerPadding ->
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(PoetryColors.PaperBg)
-        ) {
-            // 左侧常驻 96dp 横屏导航轨
-            TabletNavigationRail(
-                currentTab = currentTab,
-                dueCount = uiState.visibleDuePoems.size,
-                isCloudConnected = cloudEmail != null,
-                syncing = syncing,
-                onSelectTab = viewModel::selectTab,
-                onSyncClick = viewModel::syncCloudNow
-            )
+    SnackbarHost(snackbarHostState)
+}
 
-            // 右侧主画布
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(horizontal = 24.dp, vertical = 18.dp)
-            ) {
-                when (currentTab) {
-                    AppTab.HOME -> HomeScreen(
-                        uiState = uiState,
-                        onOpenRecite = { id -> viewModel.openRecite(id) },
-                        onReadPractice = viewModel::recordReadPractice,
-                        onGoEditor = { viewModel.selectTab(AppTab.EDITOR) }
-                    )
+@Composable
+private fun NavigationRailContainer(viewModel: PoetryViewModel) {
+    val currentTab by viewModel.currentTab.collectAsState()
+    val dueCountFlow = remember(viewModel) {
+        viewModel.uiState.map { it.visibleDuePoems.size }.distinctUntilChanged()
+    }
+    val dueCount by dueCountFlow.collectAsState(initial = 0)
+    val cloudEmail by viewModel.cloudEmail.collectAsState()
+    val syncing by viewModel.syncing.collectAsState()
 
-                    AppTab.RECITE -> {
-                        val poem = uiState.poems.find { it.id == activeReciteId }
-                            ?: uiState.visibleDuePoems.firstOrNull()?.poem
-                            ?: uiState.learningPoems.firstOrNull()
-                            ?: uiState.duePoems.firstOrNull()?.poem
-                            ?: uiState.poems.firstOrNull()
+    TabletNavigationRail(
+        currentTab = currentTab,
+        dueCount = dueCount,
+        isCloudConnected = cloudEmail != null,
+        syncing = syncing,
+        onSelectTab = viewModel::selectTab,
+        onSyncClick = { viewModel.syncCloudNow() }
+    )
+}
 
-                        ReciteScreen(
-                            poem = poem,
-                            settings = uiState.settings,
-                            session = reciteSession,
-                            speakingLineIndex = speakingLine,
-                            onBackHome = { viewModel.selectTab(AppTab.HOME) },
-                            onGoEditor = { viewModel.selectTab(AppTab.EDITOR) },
-                            onSetAssistMode = viewModel::setAssistMode,
-                            onToggleRevealChar = viewModel::toggleRevealChar,
-                            onToggleWeakLine = viewModel::toggleSessionWeakLine,
-                            onSpeak = viewModel::speakPoem,
-                            onStopSpeak = viewModel::stopSpeaking,
-                            onReadPractice = viewModel::recordReadPractice,
-                            onFirstRecited = viewModel::markFirstRecited,
-                            onSubmitReview = { id, rating -> viewModel.submitReview(id, rating) }
-                        )
-                    }
+@Composable
+private fun MainTabContent(
+    viewModel: PoetryViewModel,
+    modifier: Modifier = Modifier
+) {
+    val currentTab by viewModel.currentTab.collectAsState()
 
-                    AppTab.EDITOR -> EditorScreen(
-                        presets = viewModel.presets,
-                        existingPoems = uiState.poems,
-                        onImportPreset = { preset -> viewModel.importPresetAndLearn(preset, openImmediately = true) },
-                        onSaveCustom = viewModel::createCustomPoem
-                    )
+    Box(modifier = modifier) {
+        when (currentTab) {
+            AppTab.HOME -> {
+                val uiState by viewModel.uiState.collectAsState()
+                HomeScreen(
+                    uiState = uiState,
+                    onOpenRecite = { id -> viewModel.openRecite(id) },
+                    onReadPractice = viewModel::recordReadPractice,
+                    onGoEditor = { viewModel.selectTab(AppTab.EDITOR) }
+                )
+            }
 
-                    AppTab.LIBRARY -> LibraryScreen(
-                        poems = uiState.poems,
-                        logs = uiState.validLogs,
-                        settings = uiState.settings,
-                        onOpenRecite = { id -> viewModel.openRecite(id) },
-                        onUndoLast = viewModel::undoLastReview,
-                        onTogglePause = viewModel::togglePause,
-                        onDelete = viewModel::deletePoem
-                    )
+            AppTab.RECITE -> {
+                val uiState by viewModel.uiState.collectAsState()
+                val activeReciteId by viewModel.activeRecitePoemId.collectAsState()
+                val reciteSession by viewModel.reciteSession.collectAsState()
+                val speakingLine by viewModel.speakingLineIndex.collectAsState()
 
-                    AppTab.STATS -> StatsScreen(
-                        uiState = uiState,
-                        cloudEmail = cloudEmail,
-                        syncing = syncing,
-                        onUpdateSettings = viewModel::updateSettings,
-                        onCloudLogin = viewModel::cloudLogin,
-                        onCloudLogout = viewModel::cloudLogout,
-                        onSyncNow = viewModel::syncCloudNow
-                    )
+                val poem = remember(uiState, activeReciteId) {
+                    resolveRecitePoem(uiState, activeReciteId)
                 }
+
+                LaunchedEffect(poem?.id) {
+                    poem?.let { viewModel.ensureReciteSession(it.id) }
+                }
+
+                ReciteScreen(
+                    poem = poem,
+                    settings = uiState.settings,
+                    session = reciteSession,
+                    speakingLineIndex = speakingLine,
+                    duePoems = uiState.visibleDuePoems,
+                    learningPoems = uiState.learningPoems,
+                    onSwitchPoem = viewModel::switchRecitePoem,
+                    onBackHome = { viewModel.selectTab(AppTab.HOME) },
+                    onGoEditor = { viewModel.selectTab(AppTab.EDITOR) },
+                    onSetAssistMode = viewModel::setAssistMode,
+                    onToggleRevealChar = viewModel::toggleRevealChar,
+                    onToggleWeakLine = viewModel::toggleSessionWeakLine,
+                    onSpeak = viewModel::speakPoem,
+                    onStopSpeak = viewModel::stopSpeaking,
+                    onReadPractice = viewModel::recordReadPractice,
+                    onFirstRecited = viewModel::markFirstRecited,
+                    onSubmitReview = { id, rating -> viewModel.submitReview(id, rating) }
+                )
+            }
+
+            AppTab.EDITOR -> {
+                val presets by viewModel.presets.collectAsState()
+                val uiState by viewModel.uiState.collectAsState()
+                EditorScreen(
+                    presets = presets,
+                    existingPoems = uiState.poems,
+                    onImportPreset = { preset -> viewModel.importPresetAndLearn(preset, openImmediately = true) },
+                    onSaveCustom = viewModel::createCustomPoem
+                )
+            }
+
+            AppTab.LIBRARY -> {
+                val uiState by viewModel.uiState.collectAsState()
+                LibraryScreen(
+                    poems = uiState.poems,
+                    logs = uiState.validLogs,
+                    settings = uiState.settings,
+                    onOpenRecite = { id -> viewModel.openRecite(id) },
+                    onUndoLast = viewModel::undoLastReview,
+                    onTogglePause = viewModel::togglePause,
+                    onDelete = viewModel::deletePoem
+                )
+            }
+
+            AppTab.STATS -> {
+                val uiState by viewModel.uiState.collectAsState()
+                val cloudEmail by viewModel.cloudEmail.collectAsState()
+                val syncing by viewModel.syncing.collectAsState()
+                StatsScreen(
+                    uiState = uiState,
+                    cloudEmail = cloudEmail,
+                    syncing = syncing,
+                    onUpdateSettings = viewModel::updateSettings,
+                    onCloudLogin = viewModel::cloudLogin,
+                    onCloudLogout = viewModel::cloudLogout,
+                    onSyncNow = viewModel::syncCloudNow
+                )
             }
         }
     }
@@ -180,14 +234,6 @@ private fun TabletNavigationRail(
     onSelectTab: (AppTab) -> Unit,
     onSyncClick: () -> Unit
 ) {
-    val navItems: List<Pair<AppTab, ImageVector>> = listOf(
-        AppTab.HOME to Icons.Rounded.Today,
-        AppTab.RECITE to Icons.Rounded.AutoStories,
-        AppTab.EDITOR to Icons.Rounded.EditNote,
-        AppTab.LIBRARY to Icons.Rounded.Book,
-        AppTab.STATS to Icons.Rounded.Insights
-    )
-
     Column(
         modifier = Modifier
             .width(96.dp)
@@ -216,7 +262,7 @@ private fun TabletNavigationRail(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        navItems.forEach { (tab, icon) ->
+        NAV_ITEMS.forEach { (tab, icon) ->
             val selected = tab == currentTab
             Box(
                 modifier = Modifier

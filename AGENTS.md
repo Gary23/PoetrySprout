@@ -120,12 +120,21 @@
 
 ---
 
-## 六、待补充与后续更新项（TODO）
+## 六、项目基础设施与工程规范收口
 
-以下基础设施与项目信息尚未建立，待后续生成后补充到本规范中：
-
-- [ ] **项目知识库**：待确定知识库存放路径（如 `docs/knowledge/`）、目录结构与更新模板。
+- [x] **项目知识库**：
+  - 存放路径：`docs/knowledge/`（当前已有 [01-核心业务规则与架构契约.md](./docs/knowledge/01-核心业务规则与架构契约.md)）。
+  - 维护粒度原则：仅沉淀核心业务规则、模块边界、关键接口契约与踩坑记录；不搬运函数/文件级实现细节，避免文档与代码脱节腐化。
 - [x] **Git 与远程仓库信息**：
   - 远程仓库：`git@github.com:Gary23/PoetrySprout.git`（`origin`）
   - 默认主分支：`main`（本地已初始化并配置 `.gitignore`）
-- [ ] **部署与打包环境细节**：待确认最终生产/测试环境部署脚本、签名 APK 构建方式（Debug / Release）及敏感配置（如服务器地址、密码）的环境变量注入方式。
+- [x] **部署与打包环境细节**：
+  - **Android Debug 构建与单测**：`cd android && ./gradlew testDebugUnitTest assembleDebug`
+  - **Android Release（R8 + 签名）构建**：`cd android && ./gradlew assembleRelease`
+    - 签名配置：优先读取未入库的 `android/keystore.properties`（模板见 `android/keystore.properties.example`），次选环境变量 `POETRY_KEYSTORE_FILE` / `POETRY_KEYSTORE_PASSWORD` / `POETRY_KEYSTORE_ALIAS` / `POETRY_KEY_PASSWORD`；完全未配置时降级为 debug 签名并打告警；半配置或 keystore 缺失时直接中断构建。
+    - 一次性生成正式密钥：`keytool -genkeypair -v -keystore android/release.keystore -alias poetrysprout -keyalg RSA -keysize 2048 -validity 10000`（严禁将 `.keystore`/`.jks` 与 `keystore.properties` 提交至 Git）。首次从 Debug 换装正式签名 Release 时需先云端同步后卸载旧 Debug 包（`adb uninstall cn.falimora.poetry`）。
+    - 默认服务地址：通过 `-PPOETRY_DEFAULT_SERVER_URL=...` 或 `android/local.properties` 中的 `poetry.defaultServerUrl=...` 注入 `BuildConfig.DEFAULT_SERVER_BASE_URL`（当前默认 `http://47.105.114.38/poetry`）。明文 HTTP 兼容通过 `network_security_config.xml` 显式治理（家长自定义私有 HTTP 地址需自行承担明文传输风险）。
+  - **阿里云后端部署**（复用 `/opt/app` 的 PostgreSQL 16 + Caddy 2，具体脚本见 `server/scripts/init-poetry-db.sh` 与 `server/docker-compose.poetry.yml`）：
+    - 使用 `rsync` 同步 `server/api/`（排除 `node_modules` 与 `.env`）、`server/docker-compose.poetry.yml` 与 `server/scripts/` 至 `/opt/app`；
+    - 通过 `POETRY_PASSWORD='...' bash /opt/app/scripts/init-poetry-db.sh` 初始化独立库与用户（敏感密码严禁硬编码或提交至仓库）；
+    - 在 `/opt/app` 执行 `docker compose -f docker-compose.yml -f docker-compose.poetry.yml up -d --build && docker compose restart caddy`。

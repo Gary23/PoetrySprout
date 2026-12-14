@@ -1,5 +1,7 @@
 package cn.falimora.poetry.core.algorithm
 
+import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -45,6 +47,7 @@ enum class AssistMode {
     BLIND
 }
 
+@Keep
 data class AlgoConfig(
     val dayCutoffHour: Int = 4,
     val targetRetention: Double = 0.93, // 稳固模式（默认）；轻松模式为 0.90
@@ -105,6 +108,7 @@ data class ReplayResult(
     val updatedLogs: List<ReplayedLogPatch>
 )
 
+@Immutable
 data class GrowthTier(
     val tier: Int,
     val code: String,
@@ -112,6 +116,7 @@ data class GrowthTier(
     val icon: String
 )
 
+@Immutable
 data class ForecastDay(
     val offset: Int,
     val date: LocalDate,
@@ -717,7 +722,8 @@ object PoetryScheduler {
         return GrowthTier(1, "TIER_1", "初生新芽", "🌱")
     }
 
-    private data class SnapshotV2Dto(
+    @Keep
+    internal data class SnapshotV2Dto(
         val schemaVersion: Int = 2,
         val status: String,
         val subPhase: String,
