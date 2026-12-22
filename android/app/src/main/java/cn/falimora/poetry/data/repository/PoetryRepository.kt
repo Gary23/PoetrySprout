@@ -345,11 +345,11 @@ class PoetryRepository(context: Context) {
         updated
     }
 
-    /** 无损撤销最近一次打卡（支持三层旧快照兼容与星星回滚） */
-    suspend fun undoLastReview(poemId: String): Boolean = db.withTransaction {
-        val poem = poemDao.getById(poemId) ?: return@withTransaction false
-        val lastLog = logDao.getLatestValidLog(poemId) ?: return@withTransaction false
-        val before = PoetryScheduler.parseSnapshotForUndo(lastLog.beforeSnapshotJson) ?: return@withTransaction false
+    /** 无损撤销最近一次打卡（支持三层旧快照兼容与星星回滚），返回还原后的古诗实体 */
+    suspend fun undoLastReview(poemId: String): PoemEntity? = db.withTransaction {
+        val poem = poemDao.getById(poemId) ?: return@withTransaction null
+        val lastLog = logDao.getLatestValidLog(poemId) ?: return@withTransaction null
+        val before = PoetryScheduler.parseSnapshotForUndo(lastLog.beforeSnapshotJson) ?: return@withTransaction null
 
         val now = System.currentTimeMillis()
         val restored = poem.copy(
@@ -378,7 +378,7 @@ class PoetryRepository(context: Context) {
         if (lastLog.starsAwarded > 0) {
             updateSettings { it.copy(totalStars = (it.totalStars - lastLog.starsAwarded).coerceAtLeast(0)) }
         }
-        true
+        restored
     }
 
     suspend fun getLogsForPoem(poemId: String): List<ReviewLogEntity> = logDao.getLogsForPoem(poemId)

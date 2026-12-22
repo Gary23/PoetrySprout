@@ -125,6 +125,7 @@ data class AppSettingsEntity(
     val maxIntervalDays: Int = 180,
     val showPinyinByDefault: Boolean = true,
     val parentLockEnabled: Boolean = false,
+    val parentGateEnabled: Boolean = true,
     val ttsSpeed: Float = 0.85f,
     val serverBaseUrl: String = BuildConfig.DEFAULT_SERVER_BASE_URL,
     val lastSyncAtMs: Long? = null

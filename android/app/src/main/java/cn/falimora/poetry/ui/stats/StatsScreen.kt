@@ -291,6 +291,18 @@ fun StatsScreen(
                 )
             }
 
+            // 家长空间口算门禁
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("家长空间口算门禁", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("进入家长空间前需完成一道乘法口算，防孩子误删", fontSize = 11.sp, color = PoetryColors.Ink3)
+                }
+                Switch(
+                    checked = s.parentGateEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(parentGateEnabled = enabled) } }
+                )
+            }
+
             // 朗读慢速模式
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {

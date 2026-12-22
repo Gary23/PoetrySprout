@@ -702,7 +702,7 @@ object PoetryScheduler {
      */
     fun deriveGrowthTier(state: ScheduleState): GrowthTier {
         if (state.status == PoemStatus.LEARNING) {
-            return GrowthTier(0, "LEARNING", "初学跟读", "🌱")
+            return GrowthTier(0, "LEARNING", "初学跟读", "📖")
         }
         if (state.subPhase == ActiveSubPhase.RECOVER) {
             return GrowthTier(-1, "RECOVER", "露珠唤醒", "💧")

@@ -9,61 +9,51 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.falimora.poetry.core.algorithm.PoetryScheduler
-import cn.falimora.poetry.ui.DuePoemItem
 import cn.falimora.poetry.ui.PoetryUiState
+import cn.falimora.poetry.ui.TodayTaskItem
+import cn.falimora.poetry.ui.TodayTaskKind
 import cn.falimora.poetry.ui.theme.PoetryColors
-import java.time.temporal.ChronoUnit
-
-private val WEEKDAY_CN = arrayOf("一", "二", "三", "四", "五", "六", "日")
 
 @Composable
 fun HomeScreen(
     uiState: PoetryUiState,
-    onOpenRecite: (String) -> Unit,
-    onReadPractice: (String) -> Unit,
-    onGoEditor: () -> Unit
+    onStartTodayChallenge: () -> Unit,
+    onOpenTaskPoem: (String) -> Unit,
+    onGoGarden: () -> Unit
 ) {
     val settings = uiState.settings
-    val cap = settings.dailyReviewCap
-    val visibleDue = uiState.visibleDuePoems
-    val overflowDueCount = uiState.overflowDueCount
-    val todayReviewCount = uiState.todayReviewCount
+    val todayQueue = uiState.todayQueue
+    val pendingTasks = uiState.todayPendingTasks
+    val overflowCount = uiState.overflowDueCount
 
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 顶部元气欢迎横幅
+        // 顶部儿童友好欢迎横幅（隐藏诗芽星星与成人算法术语）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -78,7 +68,11 @@ fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
                 Box(
                     modifier = Modifier
                         .size(54.dp)
@@ -91,21 +85,24 @@ fun HomeScreen(
                 Column {
                     Text(
                         text = when {
-                            visibleDue.isNotEmpty() ->
-                                "${settings.childNickname}，今天还有 ${visibleDue.size} 首古诗等你打卡！"
-                            overflowDueCount > 0 ->
-                                "${settings.childNickname}太棒了！今日 $cap 首复习目标已达标 🎉"
+                            uiState.poems.isEmpty() ->
+                                "${settings.childNickname}，欢迎来到诗芽小课堂！"
+                            pendingTasks.isNotEmpty() ->
+                                "${settings.childNickname}，今天有 ${pendingTasks.size} 首古诗等你点亮！"
                             else ->
-                                "${settings.childNickname}太棒了！今日复习任务已全部清空 🎉"
+                                "${settings.childNickname}太棒了！今日古诗全部通关 🎉"
                         },
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         color = PoetryColors.Ink
                     )
                     Spacer(modifier = Modifier.height(3.dp))
-                    val modeText = if (settings.targetRetention >= 0.92) "稳固模式（93%）" else "轻松模式（90%）"
                     Text(
-                        text = "诗芽智能记忆节奏 · $modeText · 唤醒置顶",
+                        text = when {
+                            uiState.poems.isEmpty() -> "请爸爸妈妈点左下角「家长」挑第一首古诗吧"
+                            pendingTasks.isNotEmpty() -> "点下面大按钮就能一首接一首闯关，不用来回找啦"
+                            else -> "今天的任务都完成啦，可以去「诗芽园」逛逛哦"
+                        },
                         fontSize = 13.sp,
                         color = PoetryColors.Ink2
                     )
@@ -114,8 +111,8 @@ fun HomeScreen(
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HeroStatPill(
-                    value = "$todayReviewCount/${todayReviewCount + visibleDue.size}",
-                    label = "今日进度",
+                    value = "${uiState.todayDoneCount}/${uiState.todayTotalCount}",
+                    label = "今日通关",
                     valueColor = PoetryColors.Primary
                 )
                 HeroStatPill(
@@ -123,359 +120,150 @@ fun HomeScreen(
                     label = "连续打卡",
                     valueColor = PoetryColors.Warn
                 )
-                HeroStatPill(
-                    value = "⭐ ${settings.totalStars}",
-                    label = "诗芽星星",
-                    valueColor = PoetryColors.PrimaryDark
+            }
+        }
+
+        // 置顶主行动区
+        if (pendingTasks.isNotEmpty()) {
+            Button(
+                onClick = onStartTodayChallenge,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = if (uiState.todayDoneCount > 0) {
+                                "▶ 继续今日背诵闯关（还剩 ${pendingTasks.size} 首）"
+                            } else {
+                                "▶ 开始今日背诵闯关（共 ${pendingTasks.size} 首）"
+                            },
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "按「温故 → 复习 → 新学」排好了顺序，背完一首直接进下一首",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.88f)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color.White.copy(alpha = 0.22f))
+                            .padding(horizontal = 16.dp, vertical = 7.dp)
+                    ) {
+                        Text("出发 →", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+        } else if (uiState.poems.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(PoetryColors.SuccessSoft)
+                    .border(1.dp, Color(0xFFBFE6CC), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "🏆 今日古诗全部通关！",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PoetryColors.Success
+                    )
+                    Text(
+                        text = if (overflowCount > 0) {
+                            "另外还有 $overflowCount 首留到明天再背，今天安心休息啦"
+                        } else {
+                            "今天表现超棒，可以去「诗芽园」听听已经背过的诗"
+                        },
+                        fontSize = 12.sp,
+                        color = PoetryColors.Ink2
+                    )
+                }
+                OutlinedButton(onClick = onGoGarden, shape = RoundedCornerShape(12.dp)) {
+                    Text("去诗芽园逛逛", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // 统一「今日古诗卡片」清单（2 列网格）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "今日古诗卡片（点哪张都可以直接开始）",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = PoetryColors.Ink2
+            )
+            if (overflowCount > 0 && pendingTasks.isNotEmpty()) {
+                Text(
+                    text = "其余 $overflowCount 首明天再来",
+                    fontSize = 12.sp,
+                    color = PoetryColors.Ink3
                 )
             }
         }
 
-        // 下方黄金双栏（左 62% / 右 38%）
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            // 左主栏：今日必背复习 + 当前初学主线
-            Column(
-                modifier = Modifier
-                    .weight(1.58f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // 今日必背复习卡片
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(PoetryColors.CardBg)
-                        .border(1.dp, PoetryColors.Border, RoundedCornerShape(20.dp))
-                        .padding(18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "今日必背复习（按遗忘风险排序）",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = PoetryColors.Ink
-                        )
-                        Text(
-                            text = if (overflowDueCount > 0) "每日上限 $cap 首 · 另有 $overflowDueCount 首顺延明日" else "每日建议上限 $cap 首",
-                            fontSize = 12.sp,
-                            color = PoetryColors.Ink3
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    if (visibleDue.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = if (overflowDueCount > 0) "🎉 今日 $cap 首复习上限已达标" else "✨ 今天没有到期复习",
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PoetryColors.Ink2
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = when {
-                                        uiState.poems.isEmpty() -> "去「词库/录诗」从斗半匠 75+80 词库挑第一首开始吧！"
-                                        overflowDueCount > 0 -> "另有 $overflowDueCount 首已自动顺延至明日，保护学习节奏，今天可以安心休息啦"
-                                        else -> "可以安心休息，或从下方初学一首新诗"
-                                    },
-                                    fontSize = 13.sp,
-                                    color = PoetryColors.Ink3
-                                )
-                            }
-                        }
-                    } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(visibleDue, key = { it.poem.id }) { item ->
-                                DueTaskCard(item = item, onStart = { onOpenRecite(item.poem.id) })
-                            }
-                        }
-                    }
-                }
-
-                // 当前初学主线卡片
-                val learningList = uiState.learningPoems
-                var selectedLearningId by rememberSaveable { mutableStateOf<String?>(null) }
-                val currentIdx = learningList.indexOfFirst { it.id == selectedLearningId }.let { if (it >= 0) it else 0 }
-                val currentLearn = learningList.getOrNull(currentIdx)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(PoetryColors.CardBg)
-                        .border(1.dp, PoetryColors.Border, RoundedCornerShape(20.dp))
-                        .padding(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("当前初学主线", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                        if (learningList.size > 1) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "‹",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PoetryColors.Primary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            val prevIdx = (currentIdx - 1 + learningList.size) % learningList.size
-                                            selectedLearningId = learningList[prevIdx].id
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                                Text(
-                                    text = "第 ${currentIdx + 1} / ${learningList.size} 首",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = PoetryColors.Ink2
-                                )
-                                Text(
-                                    text = "›",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PoetryColors.Primary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            val nextIdx = (currentIdx + 1) % learningList.size
-                                            selectedLearningId = learningList[nextIdx].id
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        } else {
-                            Text("脱稿独立背出后开启智能记忆曲线", fontSize = 12.sp, color = PoetryColors.Ink3)
-                        }
-                    }
-                    if (uiState.avgNext3Days >= cap * 0.85) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(PoetryColors.WarnSoft)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "💡 近 3 天待复习较满（日均约 ${String.format("%.1f", uiState.avgNext3Days)} 首），建议先巩固老诗再开新诗",
-                                fontSize = 12.sp,
-                                color = Color(0xFF9C5809)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    if (currentLearn == null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("暂无初学中的古诗，可从斗半匠 75+80 词库一键添加", fontSize = 13.sp, color = PoetryColors.Ink3)
-                            OutlinedButton(onClick = onGoEditor) {
-                                Text("去选一首")
-                            }
-                        }
-                    } else {
-                        val startedDate = PoetryScheduler.toLogicalDate(
-                            currentLearn.startedAtMs,
-                            uiState.settings.dayCutoffHour
-                        )
-                        val naturalDays = ChronoUnit.DAYS.between(startedDate, uiState.todayLogicalDate).toInt().coerceAtLeast(0) + 1
-                        val learnDays = maxOf(currentLearn.learningReadDays, naturalDays)
-                        val metaLine = listOfNotNull(
-                            currentLearn.dynasty?.takeIf { it.isNotBlank() },
-                            currentLearn.author?.takeIf { it.isNotBlank() }
-                        ).joinToString(" · ")
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(PoetryColors.PaperBg)
-                                .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(currentLearn.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                                    StatusTag("🌱 已读 $learnDays 天 · ${currentLearn.learningReadCount} 遍", PoetryColors.WarnSoft, Color(0xFFB86B11))
-                                }
-                                if (metaLine.isNotEmpty()) {
-                                    Text(
-                                        text = metaLine,
-                                        fontSize = 12.sp,
-                                        color = PoetryColors.Ink2
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { onReadPractice(currentLearn.id) }) {
-                                    Text("今日已熟读")
-                                }
-                                Button(
-                                    onClick = { onOpenRecite(currentLearn.id) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Warn)
-                                ) {
-                                    Text("跟读 / 通关", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        if (learningList.size > 1) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(learningList, key = { it.id }) { item ->
-                                    val selected = item.id == currentLearn.id
-                                    val d = PoetryScheduler.toLogicalDate(item.startedAtMs, uiState.settings.dayCutoffHour)
-                                    val days = maxOf(
-                                        item.learningReadDays,
-                                        ChronoUnit.DAYS.between(d, uiState.todayLogicalDate).toInt().coerceAtLeast(0) + 1
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .height(32.dp)
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .background(if (selected) PoetryColors.WarnSoft else PoetryColors.PaperBg)
-                                            .border(
-                                                width = 1.dp,
-                                                color = if (selected) PoetryColors.Warn else PoetryColors.Border,
-                                                shape = RoundedCornerShape(99.dp)
-                                            )
-                                            .clickable { selectedLearningId = item.id }
-                                            .padding(horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = if (selected) "● 《${item.title}》· ${days}天" else "《${item.title}》· ${days}天",
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) Color(0xFF9C5809) else PoetryColors.Ink2
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 右辅栏：未来7天负荷柱状图 + 勋章 + 快速添加按钮
-            Column(
+        if (todayQueue.isEmpty()) {
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(PoetryColors.CardBg)
+                    .border(1.dp, PoetryColors.Border, RoundedCornerShape(20.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                // 未来 7 天负荷预报
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(PoetryColors.CardBg)
-                        .border(1.dp, PoetryColors.Border, RoundedCornerShape(20.dp))
-                        .padding(18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("未来 7 天复习负荷预报", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                        Text("单位：首/天", fontSize = 11.sp, color = PoetryColors.Ink3)
-                    }
-                    Spacer(modifier = Modifier.height(14.dp))
-                    val maxCnt = (uiState.forecast7Days.maxOfOrNull { it.count } ?: 1).coerceAtLeast(4)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(126.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        uiState.forecast7Days.forEach { day ->
-                            val barHeight = if (day.count == 0) 10.dp else (18 + (day.count.toFloat() / maxCnt) * 72).dp
-                            val barColor = when {
-                                day.offset == 0 -> PoetryColors.Primary
-                                day.count >= cap -> PoetryColors.Warn
-                                else -> Color(0xFFC8E4DF)
-                            }
-                            val dayLbl = if (day.offset == 0) "今天" else WEEKDAY_CN[day.date.dayOfWeek.value - 1]
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Bottom,
-                                modifier = Modifier.fillMaxHeight()
-                            ) {
-                                Text(day.count.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(26.dp)
-                                        .height(barHeight)
-                                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
-                                        .background(barColor)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(dayLbl, fontSize = 11.sp, color = PoetryColors.Ink3)
-                            }
-                        }
-                    }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (uiState.poems.isEmpty()) "📖 还没有加入古诗哦" else "✨ 今天没有待背古诗啦",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PoetryColors.Ink2
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (uiState.poems.isEmpty()) {
+                            "请爸爸妈妈点左下角「家长」，从斗半匠 75+80 词库挑第一首吧"
+                        } else {
+                            "可以去「诗芽园」重温已经学会的古诗"
+                        },
+                        fontSize = 13.sp,
+                        color = PoetryColors.Ink3
+                    )
                 }
-
-                // 成长印章小卡
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(PoetryColors.CardBg)
-                        .border(1.dp, PoetryColors.Border, RoundedCornerShape(20.dp))
-                        .padding(16.dp)
-                ) {
-                    Text("学习成就", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MiniBadge("🌱", "已加入", "${uiState.poems.size}/155", Modifier.weight(1f))
-                        MiniBadge("🍎", "硕果毕业", "${uiState.graduatedCount} 首", Modifier.weight(1f))
-                        MiniBadge("💧", "露珠唤醒", "${uiState.recoveringCount} 首", Modifier.weight(1f))
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                Button(
-                    onClick = onGoEditor,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
-                ) {
-                    Text("✍️ 从 75+80 词库选诗 / 自由录入", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(todayQueue, key = { it.poem.id }) { item ->
+                    val isDone = item.poem.id in uiState.todayActionedPoemIds &&
+                        !(item.kind == TodayTaskKind.LEARNING && !item.readPracticedToday)
+                    TodayPoemCard(
+                        item = item,
+                        isDoneToday = isDone,
+                        onClick = { onOpenTaskPoem(item.poem.id) }
+                    )
                 }
             }
         }
@@ -489,7 +277,7 @@ private fun HeroStatPill(value: String, label: String, valueColor: Color) {
             .clip(RoundedCornerShape(14.dp))
             .background(PoetryColors.CardBg)
             .border(1.dp, PoetryColors.Border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = valueColor)
@@ -498,95 +286,107 @@ private fun HeroStatPill(value: String, label: String, valueColor: Color) {
 }
 
 @Composable
-private fun DueTaskCard(item: DuePoemItem, onStart: () -> Unit) {
+private fun TodayPoemCard(
+    item: TodayTaskItem,
+    isDoneToday: Boolean,
+    onClick: () -> Unit
+) {
     val p = item.poem
-    val growth = item.growthTier
-    val isRescue = item.isRescue
-    val isGraduated = item.isGraduated
-    val bgColor = when {
-        isRescue -> Color(0xFFFFF7F5)
-        isGraduated -> Color(0xFFF4FBF6)
-        else -> PoetryColors.PaperBg
+    val (bgColor, borderColor, accentColor) = when {
+        isDoneToday -> Triple(Color(0xFFF4FBF6), Color(0xFFBFE6CC), PoetryColors.Success)
+        item.kind == TodayTaskKind.RESCUE -> Triple(Color(0xFFFFF7F5), Color(0xFFF2C5BC), PoetryColors.Rescue)
+        item.kind == TodayTaskKind.LEARNING -> Triple(Color(0xFFFFFBF2), Color(0xFFF2D2A2), PoetryColors.Warn)
+        else -> Triple(PoetryColors.CardBg, PoetryColors.Border, PoetryColors.Primary)
     }
-    val borderColor = when {
-        isRescue -> Color(0xFFF2C5BC)
-        isGraduated -> Color(0xFFBFE6CC)
-        else -> PoetryColors.BorderSoft
+    val (tagText, tagBg, tagFg) = when {
+        isDoneToday && item.kind == TodayTaskKind.LEARNING -> Triple("✓ 今日已熟读", PoetryColors.SuccessSoft, PoetryColors.Success)
+        isDoneToday -> Triple("✓ 今日已完成", PoetryColors.SuccessSoft, PoetryColors.Success)
+        item.kind == TodayTaskKind.RESCUE -> Triple("💧 温故", PoetryColors.RescueSoft, PoetryColors.Rescue)
+        item.kind == TodayTaskKind.LEARNING -> Triple("📖 新学", PoetryColors.WarnSoft, Color(0xFFB86B11))
+        item.isGraduated -> Triple("🍎 重温", PoetryColors.SuccessSoft, PoetryColors.Success)
+        else -> Triple("🔄 复习", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
     }
-    val accentColor = when {
-        isRescue -> PoetryColors.Rescue
-        isGraduated -> PoetryColors.Success
-        else -> PoetryColors.Primary
+
+    val authorText = listOfNotNull(
+        p.dynasty?.takeIf { it.isNotBlank() }?.let { "〔$it〕" },
+        p.author?.takeIf { it.isNotBlank() }
+    ).joinToString("")
+
+    val friendlyHint = when {
+        item.kind == TodayTaskKind.LEARNING && item.readPracticedToday ->
+            "今天已经熟读啦，也可以挑战脱稿背诵哦"
+        item.kind == TodayTaskKind.LEARNING ->
+            "已熟读 ${p.learningReadDays} 天 · 跟着读熟就能试着背啦"
+        item.kind == TodayTaskKind.RESCUE ->
+            "昨天有点模糊，今天再来温柔巩固一遍"
+        item.isGraduated ->
+            "已经是大苹果毕业诗啦，轻松抽查一下"
+        else ->
+            "已经长成「${item.growthTier.label}」，再来巩固一遍"
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+            .border(1.5.dp, borderColor, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(p.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                when {
-                    isRescue -> StatusTag(
-                        "💧 露珠唤醒",
-                        PoetryColors.RescueSoft,
-                        PoetryColors.Rescue
-                    )
-                    isGraduated -> StatusTag("🍎 勋章保鲜", PoetryColors.SuccessSoft, PoetryColors.Success)
-                    else -> StatusTag("${growth.icon} ${growth.label}", PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
-                }
-                if (item.overdueDays > 0) {
-                    StatusTag("超期 ${item.overdueDays} 天", PoetryColors.WarnSoft, Color(0xFFB86B11))
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = when {
-                        isRescue -> "唤醒确认后恢复 ${String.format("%.1f", item.recoveryTargetS ?: 3.0)} 天周期"
-                        isGraduated -> "已获毕业勋章 · 稳定性 ${String.format("%.0f", item.stability)} 天"
-                        else -> "Lv.${growth.tier} · 稳定性 ${String.format("%.1f", item.stability)} 天"
-                    },
-                    fontSize = 12.sp,
-                    color = PoetryColors.Ink2
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("记忆 ${item.retentionPercent}%", fontSize = 11.sp, color = PoetryColors.Ink3)
-                    LinearProgressIndicator(
-                        progress = { item.retentionPercent / 100f },
-                        modifier = Modifier
-                            .width(66.dp)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = if (item.retentionPercent < 65) PoetryColors.Rescue else accentColor,
-                        trackColor = PoetryColors.BorderSoft
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Button(
-            onClick = onStart,
-            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-            shape = RoundedCornerShape(12.dp)
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(tagBg),
+            contentAlignment = Alignment.Center
         ) {
             Text(
-                when {
-                    isRescue -> "去唤醒"
-                    isGraduated -> "荣誉抽查"
-                    else -> "开始背诵"
+                text = if (isDoneToday) "✅" else item.growthTier.icon,
+                fontSize = 24.sp
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = p.title,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PoetryColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                StatusTag(tagText, tagBg, tagFg)
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (authorText.isNotEmpty()) "$authorText · $friendlyHint" else friendlyHint,
+                fontSize = 12.sp,
+                color = PoetryColors.Ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(11.dp))
+                .background(accentColor)
+                .padding(horizontal = 14.dp, vertical = 9.dp)
+        ) {
+            Text(
+                text = when {
+                    isDoneToday && item.kind == TodayTaskKind.LEARNING -> "去背诵"
+                    isDoneToday -> "再背一遍"
+                    item.kind == TodayTaskKind.LEARNING -> "去跟读"
+                    else -> "去背诵"
                 },
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
             )
         }
     }
@@ -601,22 +401,5 @@ fun StatusTag(text: String, bg: Color, fg: Color) {
             .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Text(text = text, color = fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun MiniBadge(emoji: String, title: String, value: String, modifier: Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(PoetryColors.PaperBg)
-            .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(14.dp))
-            .padding(vertical = 10.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(emoji, fontSize = 22.sp)
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-        Text(title, fontSize = 11.sp, color = PoetryColors.Ink3)
     }
 }

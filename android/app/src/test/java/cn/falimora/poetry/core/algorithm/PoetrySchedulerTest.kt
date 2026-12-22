@@ -192,4 +192,47 @@ class PoetrySchedulerTest {
         assertEquals(22.0, roundTrip.stability, 0.001)
         assertEquals(3, PoetryScheduler.deriveGrowthTier(roundTrip).tier)
     }
+
+    @Test
+    fun `deriveGrowthTier distinguishes learning book icon from lv1 sprout and all tiers`() {
+        val learning = PoetryScheduler.deriveGrowthTier(ScheduleState(status = PoemStatus.LEARNING))
+        assertEquals(0, learning.tier)
+        assertEquals("📖", learning.icon)
+
+        val recover = PoetryScheduler.deriveGrowthTier(
+            ScheduleState(status = PoemStatus.ACTIVE, subPhase = ActiveSubPhase.RECOVER, stability = 2.0)
+        )
+        assertEquals(-1, recover.tier)
+        assertEquals("💧", recover.icon)
+
+        val tier1 = PoetryScheduler.deriveGrowthTier(
+            ScheduleState(status = PoemStatus.ACTIVE, subPhase = ActiveSubPhase.EARLY_1, stability = 1.0)
+        )
+        assertEquals(1, tier1.tier)
+        assertEquals("🌱", tier1.icon)
+
+        val tier2 = PoetryScheduler.deriveGrowthTier(
+            ScheduleState(status = PoemStatus.ACTIVE, subPhase = ActiveSubPhase.NORMAL, stability = 5.0)
+        )
+        assertEquals(2, tier2.tier)
+        assertEquals("🌿", tier2.icon)
+
+        val tier3 = PoetryScheduler.deriveGrowthTier(
+            ScheduleState(status = PoemStatus.ACTIVE, subPhase = ActiveSubPhase.NORMAL, stability = 20.0)
+        )
+        assertEquals(3, tier3.tier)
+        assertEquals("🌷", tier3.icon)
+
+        val tier4 = PoetryScheduler.deriveGrowthTier(
+            ScheduleState(status = PoemStatus.ACTIVE, subPhase = ActiveSubPhase.NORMAL, stability = 50.0)
+        )
+        assertEquals(4, tier4.tier)
+        assertEquals("🌸", tier4.icon)
+
+        val tier5 = PoetryScheduler.deriveGrowthTier(
+            ScheduleState(status = PoemStatus.ACTIVE, subPhase = ActiveSubPhase.NORMAL, stability = 95.0)
+        )
+        assertEquals(5, tier5.tier)
+        assertEquals("🍎", tier5.icon)
+    }
 }

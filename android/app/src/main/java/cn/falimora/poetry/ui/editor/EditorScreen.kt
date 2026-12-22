@@ -57,8 +57,9 @@ import cn.falimora.poetry.ui.theme.PoetryColors
 fun EditorScreen(
     presets: List<IndexedPresetPoem>,
     existingPoems: List<PoemEntity>,
-    onImportPreset: (PresetPoem) -> Unit,
-    onSaveCustom: (String, String?, String?, List<String>, List<List<String>>, String?, List<String>) -> Unit
+    onImportPreset: (PresetPoem, Boolean) -> Unit,
+    onOpenExisting: (String) -> Unit,
+    onSaveCustom: (String, String?, String?, List<String>, List<List<String>>, String?, List<String>, Boolean) -> Unit
 ) {
     var mode by remember { mutableStateOf(0) } // 0 = 斗半匠75+80预置词库, 1 = 自由录入新古诗
 
@@ -87,7 +88,8 @@ fun EditorScreen(
             PresetCatalogPane(
                 presets = presets,
                 existingPoems = existingPoems,
-                onImportPreset = onImportPreset
+                onImportPreset = onImportPreset,
+                onOpenExisting = onOpenExisting
             )
         } else {
             FreeEditorPane(onSaveCustom = onSaveCustom)
@@ -118,7 +120,8 @@ private fun ModeSwitchTab(label: String, selected: Boolean, onClick: () -> Unit)
 private fun PresetCatalogPane(
     presets: List<IndexedPresetPoem>,
     existingPoems: List<PoemEntity>,
-    onImportPreset: (PresetPoem) -> Unit
+    onImportPreset: (PresetPoem, Boolean) -> Unit,
+    onOpenExisting: (String) -> Unit
 ) {
     var filter by remember { mutableStateOf("ALL") } // ALL / P1 / P2 / TB113
     var query by remember { mutableStateOf("") }
@@ -292,21 +295,45 @@ private fun PresetCatalogPane(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = { onImportPreset(selectedPreset) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (alreadyIn) PoetryColors.Success else PoetryColors.Primary
-                    )
-                ) {
-                    Text(
-                        text = if (alreadyIn) "📖 已在学习计划中，点击立即去背诵" else "✨ 一键加入初学并开始跟读",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                val existingEntity = existingPoems.find { it.presetCode == selectedPreset.presetCode }
+                if (alreadyIn && existingEntity != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(PoetryColors.SuccessSoft)
+                                .border(1.dp, Color(0xFFBFE6CC), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✓ 已在学习计划中", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Success)
+                        }
+                        Button(
+                            onClick = { onOpenExisting(existingEntity.id) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                        ) {
+                            Text("📖 立即去背这首", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = { onImportPreset(selectedPreset, false) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                    ) {
+                        Text("✨ 加入学习计划（留在当前页连选）", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -316,7 +343,7 @@ private fun PresetCatalogPane(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FreeEditorPane(
-    onSaveCustom: (String, String?, String?, List<String>, List<List<String>>, String?, List<String>) -> Unit
+    onSaveCustom: (String, String?, String?, List<String>, List<List<String>>, String?, List<String>, Boolean) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var dynasty by remember { mutableStateOf("唐") }
@@ -494,26 +521,55 @@ private fun FreeEditorPane(
                 }
             }
 
-            Button(
-                onClick = {
-                    if (title.isBlank() || lines.isEmpty()) return@Button
-                    val finalPinyins = lines.mapIndexed { li, line ->
-                        val autoLine = autoPinyins.getOrNull(li).orEmpty()
-                        line.mapIndexed { ci, _ ->
-                            polyOverrides["$li-$ci"] ?: autoLine.getOrNull(ci).orEmpty()
-                        }
-                    }
-                    val tagList = tag.split(" ", "/", "、", ",").map { it.trim() }.filter { it.isNotEmpty() }
-                    onSaveCustom(title, dynasty, author, lines, finalPinyins, translation, tagList)
-                },
-                enabled = title.isNotBlank() && lines.isNotEmpty(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("✨ 保存并开始初学", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Button(
+                    onClick = {
+                        if (title.isBlank() || lines.isEmpty()) return@Button
+                        val finalPinyins = lines.mapIndexed { li, line ->
+                            val autoLine = autoPinyins.getOrNull(li).orEmpty()
+                            line.mapIndexed { ci, _ ->
+                                polyOverrides["$li-$ci"] ?: autoLine.getOrNull(ci).orEmpty()
+                            }
+                        }
+                        val tagList = tag.split(" ", "/", "、", ",").map { it.trim() }.filter { it.isNotEmpty() }
+                        onSaveCustom(title, dynasty, author, lines, finalPinyins, translation, tagList, false)
+                        title = ""
+                        rawContent = ""
+                        translation = ""
+                        polyOverrides.clear()
+                    },
+                    enabled = title.isNotBlank() && lines.isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                ) {
+                    Text("✨ 保存加入初学", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (title.isBlank() || lines.isEmpty()) return@OutlinedButton
+                        val finalPinyins = lines.mapIndexed { li, line ->
+                            val autoLine = autoPinyins.getOrNull(li).orEmpty()
+                            line.mapIndexed { ci, _ ->
+                                polyOverrides["$li-$ci"] ?: autoLine.getOrNull(ci).orEmpty()
+                            }
+                        }
+                        val tagList = tag.split(" ", "/", "、", ",").map { it.trim() }.filter { it.isNotEmpty() }
+                        onSaveCustom(title, dynasty, author, lines, finalPinyins, translation, tagList, true)
+                    },
+                    enabled = title.isNotBlank() && lines.isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("保存并去背", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

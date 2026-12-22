@@ -14,9 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AlgoConfig
+import cn.falimora.poetry.core.algorithm.ForecastDay
 import cn.falimora.poetry.core.algorithm.PoemStatus
 import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.data.local.AppSettingsEntity
@@ -54,6 +59,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val LOG_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val WEEKDAY_CN = arrayOf("一", "二", "三", "四", "五", "六", "日")
 
 private data class CurvePoint(
     val dipRatio: Float,
@@ -65,6 +71,8 @@ fun LibraryScreen(
     poems: List<PoemEntity>,
     logs: List<ReviewLogEntity>,
     settings: AppSettingsEntity,
+    forecast7Days: List<ForecastDay> = emptyList(),
+    leechPoems: List<PoemEntity> = emptyList(),
     onOpenRecite: (String) -> Unit,
     onUndoLast: (String) -> Unit,
     onTogglePause: (String) -> Unit,
@@ -73,6 +81,8 @@ fun LibraryScreen(
     var filter by remember { mutableStateOf("ALL") }
     var search by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf(poems.firstOrNull()?.id) }
+    var rightPaneMode by remember { mutableStateOf(0) } // 0 = 单诗记忆曲线, 1 = 7天负荷与难诗榜
+    var pendingDeletePoem by remember { mutableStateOf<PoemEntity?>(null) }
 
     val filtered = remember(poems, filter, search) {
         val kw = search.trim().lowercase()
@@ -126,6 +136,7 @@ fun LibraryScreen(
                 LibFilterPill("巩固", filter == "ACTIVE") { filter = "ACTIVE" }
                 LibFilterPill("初学", filter == "LEARNING") { filter = "LEARNING" }
                 LibFilterPill("毕业", filter == "GRADUATED") { filter = "GRADUATED" }
+                LibFilterPill("难诗(${poems.count { it.isLeech }})", filter == "LEECH") { filter = "LEECH" }
             }
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -162,7 +173,10 @@ fun LibraryScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (active) PoetryColors.PrimarySoft else PoetryColors.PaperBg)
                                 .border(1.5.dp, if (active) PoetryColors.Primary else PoetryColors.BorderSoft, RoundedCornerShape(14.dp))
-                                .clickable { selectedId = p.id }
+                                .clickable {
+                                    selectedId = p.id
+                                    rightPaneMode = 0
+                                }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -182,7 +196,7 @@ fun LibraryScreen(
             }
         }
 
-        // 右侧单诗档案 + Canvas 艾宾浩斯记忆保留率曲线
+        // 右侧单诗档案 + Canvas 艾宾浩斯记忆保留率曲线 / 7天负荷与难诗榜
         Column(
             modifier = Modifier
                 .weight(1.25f)
@@ -193,7 +207,22 @@ fun LibraryScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (selectedPoem == null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LibFilterPill("📈 单诗记忆曲线", rightPaneMode == 0) { rightPaneMode = 0 }
+                LibFilterPill("📊 7天负荷与难诗榜", rightPaneMode == 1) { rightPaneMode = 1 }
+            }
+
+            if (rightPaneMode == 1) {
+                ForecastAndLeechPanel(
+                    forecast7Days = forecast7Days,
+                    leechPoems = leechPoems,
+                    dailyCap = settings.dailyReviewCap,
+                    onSelectPoem = { id ->
+                        selectedId = id
+                        rightPaneMode = 0
+                    }
+                )
+            } else if (selectedPoem == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("从左侧选择一首古诗查看艾宾浩斯记忆曲线", color = PoetryColors.Ink3)
                 }
@@ -306,7 +335,7 @@ fun LibraryScreen(
                         OutlinedButton(onClick = { onTogglePause(selectedPoem.id) }) {
                             Text(if (selectedPoem.status == PoemStatus.PAUSED.name) "恢复排期" else "暂停排期", fontSize = 12.sp)
                         }
-                        OutlinedButton(onClick = { onDelete(selectedPoem.id) }) {
+                        OutlinedButton(onClick = { pendingDeletePoem = selectedPoem }) {
                             Text("删除", fontSize = 12.sp, color = PoetryColors.Rescue)
                         }
                     }
@@ -343,6 +372,136 @@ fun LibraryScreen(
                             }
                             StatusTag(log.rating, bg, fg)
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    if (pendingDeletePoem != null) {
+        val target = pendingDeletePoem!!
+        AlertDialog(
+            onDismissRequest = { pendingDeletePoem = null },
+            containerColor = PoetryColors.CardBg,
+            title = { Text("确认删除《${target.title}》？", fontWeight = FontWeight.Bold) },
+            text = { Text("删除后将从书架和今日任务中移除，过往打卡热力图记录会保留。", fontSize = 13.sp, color = PoetryColors.Ink2) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeletePoem = null
+                        onDelete(target.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Rescue)
+                ) {
+                    Text("确认删除")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingDeletePoem = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ForecastAndLeechPanel(
+    forecast7Days: List<ForecastDay>,
+    leechPoems: List<PoemEntity>,
+    dailyCap: Int,
+    onSelectPoem: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(PoetryColors.PaperBg)
+                .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(16.dp))
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("未来 7 天复习负荷预报", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+                Text("每日建议上限 $dailyCap 首", fontSize = 11.sp, color = PoetryColors.Ink3)
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            val maxCnt = (forecast7Days.maxOfOrNull { it.count } ?: 1).coerceAtLeast(4)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(126.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                forecast7Days.forEach { day ->
+                    val barHeight = if (day.count == 0) 10.dp else (18 + (day.count.toFloat() / maxCnt) * 72).dp
+                    val barColor = when {
+                        day.offset == 0 -> PoetryColors.Primary
+                        day.count >= dailyCap -> PoetryColors.Warn
+                        else -> Color(0xFFC8E4DF)
+                    }
+                    val dayLbl = if (day.offset == 0) "今天" else WEEKDAY_CN[day.date.dayOfWeek.value - 1]
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom,
+                        modifier = Modifier.fillMaxHeight()
+                    ) {
+                        Text(day.count.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(28.dp)
+                                .height(barHeight)
+                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                .background(barColor)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(dayLbl, fontSize = 11.sp, color = PoetryColors.Ink3)
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(PoetryColors.PaperBg)
+                .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("重点关照难诗榜（点击查看曲线）", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+            if (leechPoems.isEmpty()) {
+                Text("目前没有高频遗忘的古诗，记忆状态很稳哦 🎉", fontSize = 13.sp, color = PoetryColors.Ink3)
+            } else {
+                leechPoems.forEach { p ->
+                    val weakLine = p.weakLineIndices.firstOrNull()?.let { p.contentLines.getOrNull(it) } ?: "暂无特定卡壳句"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(PoetryColors.CardBg)
+                            .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(12.dp))
+                            .clickable { onSelectPoem(p.id) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("《${p.title}》 ${p.author.orEmpty()}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+                            Text("易错句：$weakLine", fontSize = 12.sp, color = PoetryColors.Ink2)
+                        }
+                        StatusTag("遗忘 ${p.totalLapses} 次", PoetryColors.RescueSoft, PoetryColors.Rescue)
                     }
                 }
             }

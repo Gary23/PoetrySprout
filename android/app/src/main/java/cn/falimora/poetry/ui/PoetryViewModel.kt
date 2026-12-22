@@ -29,17 +29,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
-
-enum class AppTab(val label: String) {
-    HOME("今日背诵"),
-    RECITE("背诵舞台"),
-    EDITOR("词库/录诗"),
-    LIBRARY("诗词书架"),
-    STATS("成长设置")
-}
 
 @Immutable
 data class DuePoemItem(
@@ -69,7 +62,9 @@ data class ReciteSessionState(
     val assistMode: AssistMode = AssistMode.BLIND,
     val revealedChars: Set<Pair<Int, Int>> = emptySet(),
     val sessionWeakLines: Set<Int> = emptySet(),
-    val enteredAtMs: Long = 0L
+    val enteredAtMs: Long = 0L,
+    val submitting: Boolean = false,
+    val completionState: ReciteCompletionState? = null
 ) {
     val peekCount: Int get() = revealedChars.size
 }
@@ -81,6 +76,12 @@ data class PoetryUiState(
     val visibleDuePoems: List<DuePoemItem> = emptyList(),
     val overflowDueCount: Int = 0,
     val learningPoems: List<PoemEntity> = emptyList(),
+    val todayQueue: List<TodayTaskItem> = emptyList(),
+    val todayPendingTasks: List<TodayTaskItem> = emptyList(),
+    val todayDoneCount: Int = 0,
+    val todayTotalCount: Int = 0,
+    val todayReadPracticePoemIds: Set<String> = emptySet(),
+    val todayActionedPoemIds: Set<String> = emptySet(),
     val forecast7Days: List<ForecastDay> = emptyList(),
     val avgNext3Days: Double = 0.0,
     val validLogs: List<ReviewLogEntity> = emptyList(),
@@ -111,14 +112,6 @@ private val FORMAL_RATINGS = setOf(
 
 internal fun activeSessionFor(session: ReciteSessionState, poemId: String): ReciteSessionState? =
     session.takeIf { it.poemId == poemId }
-
-fun resolveRecitePoem(uiState: PoetryUiState, activeReciteId: String?): PoemEntity? {
-    return uiState.poems.find { it.id == activeReciteId }
-        ?: uiState.visibleDuePoems.firstOrNull()?.poem
-        ?: uiState.learningPoems.firstOrNull()
-        ?: uiState.duePoems.firstOrNull()?.poem
-        ?: uiState.poems.firstOrNull()
-}
 
 internal fun computeUiState(
     poems: List<PoemEntity>,
@@ -197,6 +190,8 @@ internal fun computeUiState(
     val startDate = todayDate.minusDays(29)
     var todayCompletedCount = 0
     val todayFormalPoemIds = HashSet<String>()
+    val todayReadPracticePoemIds = HashSet<String>()
+    val todayActionedPoemIds = HashSet<String>()
 
     class DayBucket {
         var total = 0
@@ -211,6 +206,10 @@ internal fun computeUiState(
         val logDate = PoetryScheduler.toLogicalDate(log.reviewedAtMs, cfg.dayCutoffHour, zone)
         if (logDate == todayDate) {
             todayCompletedCount++
+            todayActionedPoemIds.add(log.poemId)
+            if (log.rating == ReviewRating.READ_PRACTICE.name) {
+                todayReadPracticePoemIds.add(log.poemId)
+            }
             if (log.rating in FORMAL_RATINGS) {
                 todayFormalPoemIds.add(log.poemId)
             }
@@ -254,12 +253,43 @@ internal fun computeUiState(
     val visibleDue = due.take(remainingQuota)
     val overflowDue = (due.size - visibleDue.size).coerceAtLeast(0)
 
+    // 做法 A：到期复习队列 + 仅 1 首最早加入的 LEARNING 主学新诗
+    val dueTasks = visibleDue.map { item ->
+        TodayTaskItem(
+            poem = item.poem,
+            kind = if (item.isRescue) TodayTaskKind.RESCUE else TodayTaskKind.REVIEW,
+            growthTier = item.growthTier,
+            readPracticedToday = false,
+            isGraduated = item.isGraduated
+        )
+    }
+    val primaryLearnTask = learning.firstOrNull()?.let { firstLearn ->
+        TodayTaskItem(
+            poem = firstLearn,
+            kind = TodayTaskKind.LEARNING,
+            growthTier = PoetryScheduler.deriveGrowthTier(firstLearn.toScheduleState()),
+            readPracticedToday = firstLearn.id in todayReadPracticePoemIds,
+            isGraduated = false
+        )
+    }
+    val todayQueue = if (primaryLearnTask != null) dueTasks + primaryLearnTask else dueTasks
+    val todayPendingTasks = todayQueue.filterNot { it.kind == TodayTaskKind.LEARNING && it.readPracticedToday }
+    // P1-2：严格按今日队列内口径计算分母与已完成数
+    val todayDoneCount = todayQueue.count { it.poem.id in todayActionedPoemIds }
+    val todayTotalCount = todayQueue.size
+
     return PoetryUiState(
         poems = poems,
         duePoems = due,
         visibleDuePoems = visibleDue,
         overflowDueCount = overflowDue,
         learningPoems = learning,
+        todayQueue = todayQueue,
+        todayPendingTasks = todayPendingTasks,
+        todayDoneCount = todayDoneCount,
+        todayTotalCount = todayTotalCount,
+        todayReadPracticePoemIds = todayReadPracticePoemIds,
+        todayActionedPoemIds = todayActionedPoemIds,
         forecast7Days = forecast,
         avgNext3Days = avg3,
         validLogs = logs,
@@ -286,8 +316,28 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
     private val _currentTab = MutableStateFlow(AppTab.HOME)
     val currentTab: StateFlow<AppTab> = _currentTab.asStateFlow()
 
-    private val _activeRecitePoemId = MutableStateFlow<String?>(null)
-    val activeRecitePoemId: StateFlow<String?> = _activeRecitePoemId.asStateFlow()
+    private val _parentSubTab = MutableStateFlow(ParentSubTab.EDITOR)
+    val parentSubTab: StateFlow<ParentSubTab> = _parentSubTab.asStateFlow()
+
+    private val _reciteRoute = MutableStateFlow<ReciteRoute?>(null)
+    val reciteRoute: StateFlow<ReciteRoute?> = _reciteRoute.asStateFlow()
+
+    private val _isParentUnlocked = MutableStateFlow(false)
+    val isParentUnlocked: StateFlow<Boolean> = _isParentUnlocked.asStateFlow()
+
+    private val _showParentGateDialog = MutableStateFlow(false)
+    val showParentGateDialog: StateFlow<Boolean> = _showParentGateDialog.asStateFlow()
+
+    private val _parentGateChallenge = MutableStateFlow(ParentMathChallenge.generate())
+    val parentGateChallenge: StateFlow<ParentMathChallenge> = _parentGateChallenge.asStateFlow()
+
+    private val _parentGateWrongAttempts = MutableStateFlow(0)
+    val parentGateWrongAttempts: StateFlow<Int> = _parentGateWrongAttempts.asStateFlow()
+
+    private val _parentGateCooldownUntilMs = MutableStateFlow(0L)
+    val parentGateCooldownUntilMs: StateFlow<Long> = _parentGateCooldownUntilMs.asStateFlow()
+
+    private var backgroundedAtMs: Long? = null
 
     private val _reciteSession = MutableStateFlow(ReciteSessionState())
     val reciteSession: StateFlow<ReciteSessionState> = _reciteSession.asStateFlow()
@@ -354,36 +404,142 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectTab(tab: AppTab) {
-        ttsPlayer.stop()
-        _speakingLineIndex.value = -1
-        if (tab == AppTab.RECITE) {
-            val target = resolveRecitePoem(uiState.value, _activeRecitePoemId.value)
-            if (target != null && _reciteSession.value.poemId != target.id) {
-                _activeRecitePoemId.value = target.id
-                _reciteSession.value = createFreshSession(target, target.id)
-            }
+        stopSpeaking()
+        if (tab != AppTab.PARENT) {
+            _isParentUnlocked.value = false
         }
         _currentTab.value = tab
     }
 
-    fun ensureReciteSession(poemId: String) {
-        if (_reciteSession.value.poemId == poemId) return
-        val poem = uiState.value.poems.find { it.id == poemId }
-        _activeRecitePoemId.value = poemId
-        _reciteSession.value = createFreshSession(poem, poemId)
+    fun selectParentSubTab(subTab: ParentSubTab) {
+        stopSpeaking()
+        _parentSubTab.value = subTab
     }
 
-    fun openRecite(poemId: String, initialAssistMode: AssistMode? = null) {
-        ttsPlayer.stop()
-        _speakingLineIndex.value = -1
-        _activeRecitePoemId.value = poemId
-        val poem = uiState.value.poems.find { it.id == poemId }
-        _reciteSession.value = createFreshSession(poem, poemId, initialAssistMode)
-        _currentTab.value = AppTab.RECITE
+    fun requestEnterParent() {
+        stopSpeaking()
+        if (!uiState.value.settings.parentGateEnabled || _isParentUnlocked.value) {
+            _currentTab.value = AppTab.PARENT
+        } else {
+            _parentGateChallenge.value = ParentMathChallenge.generate()
+            _showParentGateDialog.value = true
+        }
     }
 
-    fun switchRecitePoem(poemId: String) {
-        openRecite(poemId)
+    fun dismissParentGate() {
+        _showParentGateDialog.value = false
+    }
+
+    fun submitParentGateAnswer(input: Int): Boolean {
+        val now = System.currentTimeMillis()
+        if (_parentGateCooldownUntilMs.value > 0L) {
+            if (now < _parentGateCooldownUntilMs.value) {
+                return false
+            }
+            _parentGateCooldownUntilMs.value = 0L
+        }
+        if (input == _parentGateChallenge.value.answer) {
+            _parentGateWrongAttempts.value = 0
+            _parentGateCooldownUntilMs.value = 0L
+            _isParentUnlocked.value = true
+            _showParentGateDialog.value = false
+            _currentTab.value = AppTab.PARENT
+            return true
+        }
+        val attempts = _parentGateWrongAttempts.value + 1
+        if (attempts >= 3) {
+            _parentGateWrongAttempts.value = 0
+            _parentGateCooldownUntilMs.value = now + 30_000L
+        } else {
+            _parentGateWrongAttempts.value = attempts
+        }
+        _parentGateChallenge.value = ParentMathChallenge.generate()
+        return false
+    }
+
+    fun lockParentSpace() {
+        stopSpeaking()
+        _isParentUnlocked.value = false
+        _currentTab.value = AppTab.HOME
+    }
+
+    fun onAppBackgrounded() {
+        stopSpeaking()
+        backgroundedAtMs = System.currentTimeMillis()
+    }
+
+    fun onAppResumed() {
+        refreshLogicalDateIfNeeded()
+        val bgAt = backgroundedAtMs
+        backgroundedAtMs = null
+        if (bgAt != null &&
+            System.currentTimeMillis() - bgAt > 60_000L &&
+            _reciteRoute.value == null &&
+            _currentTab.value == AppTab.PARENT &&
+            uiState.value.settings.parentGateEnabled
+        ) {
+            _isParentUnlocked.value = false
+            _currentTab.value = AppTab.HOME
+        }
+    }
+
+    fun startTodayChallenge(startPoemId: String? = null) {
+        val state = uiState.value
+        val queueIds = state.todayQueue.map { it.poem.id }
+        if (queueIds.isEmpty()) return
+        val targetId = startPoemId?.takeIf { id -> state.poems.any { it.id == id } }
+            ?: state.todayPendingTasks.firstOrNull()?.poem?.id
+            ?: queueIds.first()
+        val preCompleted = state.todayQueue
+            .filter { it.kind == TodayTaskKind.LEARNING && it.readPracticedToday }
+            .map { it.poem.id }
+            .toSet()
+        stopSpeaking()
+        val targetPoem = state.poems.find { it.id == targetId }
+        _reciteRoute.value = ReciteRoute(
+            poemId = targetId,
+            originTab = AppTab.HOME,
+            queueMode = ReciteQueueMode.TODAY_CHALLENGE,
+            challengePoemIds = queueIds,
+            completedInRunIds = preCompleted
+        )
+        _reciteSession.value = createFreshSession(targetPoem, targetId)
+    }
+
+    fun openFreePractice(poemId: String, originTab: AppTab, initialAssistMode: AssistMode? = null) {
+        val targetPoem = uiState.value.poems.find { it.id == poemId } ?: return
+        stopSpeaking()
+        _reciteRoute.value = ReciteRoute(
+            poemId = poemId,
+            originTab = originTab,
+            queueMode = ReciteQueueMode.FREE_PRACTICE
+        )
+        _reciteSession.value = createFreshSession(targetPoem, poemId, initialAssistMode)
+    }
+
+    fun switchRecitePoemInRun(targetPoemId: String) {
+        val route = _reciteRoute.value ?: return
+        val targetPoem = uiState.value.poems.find { it.id == targetPoemId } ?: return
+        stopSpeaking()
+        _reciteRoute.value = route.copy(poemId = targetPoemId)
+        _reciteSession.value = createFreshSession(targetPoem, targetPoemId)
+    }
+
+    fun exitRecite() {
+        stopSpeaking()
+        val route = _reciteRoute.value
+        val comp = _reciteSession.value.completionState
+        if (comp != null) {
+            _toast.value = ToastEvent("已完成《${comp.poemTitle}》打卡", undoPoemId = comp.poemId)
+        }
+        _reciteRoute.value = null
+        _reciteSession.value = ReciteSessionState()
+        if (route != null) {
+            _currentTab.value = route.originTab
+            if (route.originTab != AppTab.PARENT) {
+                _isParentUnlocked.value = false
+            }
+        }
     }
 
     /** 切换辅助模式时不清空 revealedChars，确保偷看门控防绕过 */
@@ -408,11 +564,11 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         _toast.value = null
     }
 
-    fun importPresetAndLearn(preset: PresetPoem, openImmediately: Boolean = true) {
+    fun importPresetAndLearn(preset: PresetPoem, openImmediately: Boolean = false) {
         viewModelScope.launch {
             val poem = repository.importPresetPoem(preset)
-            _toast.value = ToastEvent("✨ 已将《${poem.title}》加入初学")
-            if (openImmediately) openRecite(poem.id, AssistMode.FULL)
+            _toast.value = ToastEvent("✨ 已将《${poem.title}》加入学习计划")
+            if (openImmediately) openFreePractice(poem.id, AppTab.PARENT, AssistMode.FULL)
         }
     }
 
@@ -423,83 +579,188 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         lines: List<String>,
         pinyinLines: List<List<String>>,
         translation: String?,
-        tags: List<String>
+        tags: List<String>,
+        openImmediately: Boolean = false
     ) {
         viewModelScope.launch {
             val poem = repository.createCustomPoem(title, dynasty, author, lines, pinyinLines, translation, tags)
-            _toast.value = ToastEvent("✨ 《${poem.title}》录入成功，快去初学吧！")
-            openRecite(poem.id, AssistMode.FULL)
+            _toast.value = ToastEvent("✨ 《${poem.title}》录入成功，已加入学习计划！")
+            if (openImmediately) openFreePractice(poem.id, AppTab.PARENT, AssistMode.FULL)
         }
     }
 
     fun recordReadPractice(poemId: String) {
+        val sessSnapshot = _reciteSession.value
+        if (sessSnapshot.submitting || sessSnapshot.completionState?.poemId == poemId) return
         viewModelScope.launch {
-            val sess = activeSessionFor(_reciteSession.value, poemId)
-            val updated = repository.recordReadPractice(
-                poemId = poemId,
-                peekCount = sess?.peekCount ?: 0,
-                assistMode = (sess?.assistMode ?: AssistMode.FULL).name
-            ) ?: return@launch
-            _toast.value = ToastEvent(
-                "🌱 已记录《${updated.title}》今日熟读（累计 ${updated.learningReadDays} 天）(+1⭐)",
-                undoPoemId = updated.id
-            )
+            _reciteSession.update { it.copy(submitting = true) }
+            try {
+                val sess = activeSessionFor(_reciteSession.value, poemId)
+                val updated = repository.recordReadPractice(
+                    poemId = poemId,
+                    peekCount = sess?.peekCount ?: 0,
+                    assistMode = (sess?.assistMode ?: AssistMode.FULL).name
+                ) ?: return@launch
+                stopSpeaking()
+                val completion = ReciteCompletionState(
+                    poemId = updated.id,
+                    poemTitle = updated.title,
+                    actionType = CompletionActionType.READ_PRACTICE,
+                    headline = "《${updated.title}》今天读得很认真！",
+                    subline = "已记录今日熟读（累计 ${updated.learningReadDays} 天）"
+                )
+                if (_reciteRoute.value?.poemId == updated.id) {
+                    _reciteSession.update { it.copy(completionState = completion) }
+                    _reciteRoute.update { route ->
+                        route?.copy(completedInRunIds = route.completedInRunIds + updated.id)
+                    }
+                } else {
+                    _toast.value = ToastEvent("📖 已记录《${updated.title}》今日熟读", undoPoemId = updated.id)
+                }
+            } finally {
+                _reciteSession.update { it.copy(submitting = false) }
+            }
         }
     }
 
     fun markFirstRecited(poemId: String) {
+        val sessSnapshot = _reciteSession.value
+        if (sessSnapshot.submitting || sessSnapshot.completionState?.poemId == poemId) return
         viewModelScope.launch {
-            val sess = activeSessionFor(_reciteSession.value, poemId)
-            val updated = repository.markFirstRecited(
-                poemId = poemId,
-                assistMode = (sess?.assistMode ?: AssistMode.BLIND).name,
-                peekCount = sess?.peekCount ?: 0
-            ) ?: return@launch
-            _toast.value = ToastEvent(
-                "🎉 《${updated.title}》首次背出！明日开启初生新芽巩固 (+5⭐)",
-                undoPoemId = updated.id
-            )
-            _reciteSession.value = ReciteSessionState()
-            _activeRecitePoemId.value = null
-            _currentTab.value = AppTab.HOME
+            _reciteSession.update { it.copy(submitting = true) }
+            try {
+                val sess = activeSessionFor(_reciteSession.value, poemId)
+                val updated = repository.markFirstRecited(
+                    poemId = poemId,
+                    assistMode = (sess?.assistMode ?: AssistMode.BLIND).name,
+                    peekCount = sess?.peekCount ?: 0
+                ) ?: return@launch
+                stopSpeaking()
+                val completion = ReciteCompletionState(
+                    poemId = updated.id,
+                    poemTitle = updated.title,
+                    actionType = CompletionActionType.FIRST_RECITED,
+                    headline = "哇！《${updated.title}》能自己背出来啦！",
+                    subline = "点亮初生新芽，明天早 07:00 开始巩固"
+                )
+                if (_reciteRoute.value?.poemId == updated.id) {
+                    _reciteSession.update { it.copy(completionState = completion) }
+                    _reciteRoute.update { route ->
+                        route?.copy(completedInRunIds = route.completedInRunIds + updated.id)
+                    }
+                } else {
+                    _toast.value = ToastEvent("🎉 《${updated.title}》首次背出！明天继续巩固", undoPoemId = updated.id)
+                }
+            } finally {
+                _reciteSession.update { it.copy(submitting = false) }
+            }
         }
     }
 
     fun submitReview(poemId: String, rating: ReviewRating, weakLines: List<Int>? = null) {
+        val sessSnapshot = _reciteSession.value
+        if (sessSnapshot.submitting || sessSnapshot.completionState?.poemId == poemId) return
         viewModelScope.launch {
-            val sess = activeSessionFor(_reciteSession.value, poemId)
-            val mode = sess?.assistMode ?: AssistMode.BLIND
-            val peek = sess?.peekCount ?: 0
-            val finalWeakLines = weakLines ?: sess?.sessionWeakLines?.toList() ?: emptyList()
+            _reciteSession.update { it.copy(submitting = true) }
+            try {
+                val sess = activeSessionFor(_reciteSession.value, poemId)
+                val mode = sess?.assistMode ?: AssistMode.BLIND
+                val peek = sess?.peekCount ?: 0
+                val finalWeakLines = weakLines ?: sess?.sessionWeakLines?.toList() ?: emptyList()
 
-            val eff = PoetryScheduler.resolveEffectiveRating(rating, mode, peek)
-            val updated = repository.submitReview(
-                poemId = poemId,
-                rating = rating,
-                assistMode = mode.name,
-                peekCount = peek,
-                weakLines = finalWeakLines
-            ) ?: return@launch
+                val eff = PoetryScheduler.resolveEffectiveRating(rating, mode, peek)
+                val updated = repository.submitReview(
+                    poemId = poemId,
+                    rating = rating,
+                    assistMode = mode.name,
+                    peekCount = peek,
+                    weakLines = finalWeakLines
+                ) ?: return@launch
 
-            val wasGated = rating != eff
-            val msg = when {
-                wasGated -> "💧 使用提示/偷看字格，已温柔安排《${updated.title}》明日盲背确认"
-                eff == ReviewRating.PERFECT -> "🌟 《${updated.title}》脱口而出！记忆更稳固啦"
-                eff == ReviewRating.GOOD -> "👍 《${updated.title}》打卡通过！继续保持"
-                eff == ReviewRating.FUZZY -> "💧 已为《${updated.title}》安排明天露珠唤醒巩固"
-                eff == ReviewRating.FORGOT -> "🛡️ 已为《${updated.title}》开启温柔唤醒，明天优先复习"
-                else -> "打卡完成"
+                stopSpeaking()
+                val wasGated = rating != eff
+                val (actionType, headline, subline) = when {
+                    wasGated -> Triple(
+                        CompletionActionType.REVIEW_FUZZY,
+                        "《${updated.title}》练得不错哦！",
+                        "用了小提示，明天不看字再试一次吧"
+                    )
+                    eff == ReviewRating.PERFECT -> Triple(
+                        CompletionActionType.REVIEW_PERFECT,
+                        "太厉害了！《${updated.title}》一下子就背出来了！",
+                        "记得很牢，真棒！"
+                    )
+                    eff == ReviewRating.GOOD -> Triple(
+                        CompletionActionType.REVIEW_GOOD,
+                        "很稳哦！《${updated.title}》顺利过关！",
+                        "继续保持这个节奏"
+                    )
+                    eff == ReviewRating.FUZZY -> Triple(
+                        CompletionActionType.REVIEW_FUZZY,
+                        "《${updated.title}》再提醒巩固一下就牢啦！",
+                        "明天再来轻松看一眼"
+                    )
+                    else -> Triple(
+                        CompletionActionType.REVIEW_FORGOT,
+                        "没关系，《${updated.title}》已经帮你记好啦",
+                        "明天优先温柔复习一遍"
+                    )
+                }
+                val completion = ReciteCompletionState(
+                    poemId = updated.id,
+                    poemTitle = updated.title,
+                    actionType = actionType,
+                    wasGated = wasGated,
+                    headline = headline,
+                    subline = subline
+                )
+                if (_reciteRoute.value?.poemId == updated.id) {
+                    _reciteSession.update { it.copy(completionState = completion) }
+                    _reciteRoute.update { route ->
+                        route?.copy(completedInRunIds = route.completedInRunIds + updated.id)
+                    }
+                } else {
+                    _toast.value = ToastEvent(headline, undoPoemId = updated.id)
+                }
+            } finally {
+                _reciteSession.update { it.copy(submitting = false) }
             }
-            _toast.value = ToastEvent(msg, undoPoemId = updated.id)
-            _reciteSession.value = ReciteSessionState()
-            _activeRecitePoemId.value = null
-            _currentTab.value = AppTab.HOME
+        }
+    }
+
+    fun undoFromRecite(poemId: String) {
+        if (_reciteSession.value.submitting) return
+        viewModelScope.launch {
+            _reciteSession.update { it.copy(submitting = true) }
+            try {
+                val restored = repository.undoLastReview(poemId)
+                if (restored != null) {
+                    val todayQueueIds = uiState.value.todayQueue.map { it.poem.id }.toSet()
+                    _reciteRoute.update { route ->
+                        if (route == null) return@update null
+                        val nextCompleted = route.completedInRunIds - poemId
+                        val nextChallenge = route.challengePoemIds.filter { id ->
+                            id == poemId || id in nextCompleted || id in todayQueueIds
+                        }
+                        route.copy(
+                            challengePoemIds = nextChallenge,
+                            completedInRunIds = nextCompleted
+                        )
+                    }
+                    _reciteSession.value = createFreshSession(restored, poemId)
+                    _toast.value = ToastEvent("已无损撤销上一次打卡")
+                } else {
+                    _toast.value = ToastEvent("没有可撤销的打卡记录")
+                }
+            } finally {
+                _reciteSession.update { it.copy(submitting = false) }
+            }
         }
     }
 
     fun undoLastReview(poemId: String) {
         viewModelScope.launch {
-            val ok = repository.undoLastReview(poemId)
+            val ok = repository.undoLastReview(poemId) != null
             _toast.value = ToastEvent(if (ok) "已无损撤销上一次打卡" else "没有可撤销的打卡记录")
         }
     }
