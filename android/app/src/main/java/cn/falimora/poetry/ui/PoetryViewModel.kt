@@ -949,12 +949,16 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncCloudNow(pendingServerUrl: String? = null) {
+        if (!_syncing.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            _syncing.value = true
-            persistPendingServerUrl(pendingServerUrl)
-            val res = repository.syncNow()
-            _syncing.value = false
-            _toast.value = ToastEvent(res.message)
+            try {
+                persistPendingServerUrl(pendingServerUrl)
+                val res = repository.syncNow()
+                _cloudEmail.value = repository.getLoggedInEmail()
+                _toast.value = ToastEvent(res.message)
+            } finally {
+                _syncing.value = false
+            }
         }
     }
 
