@@ -3,7 +3,9 @@ package cn.falimora.poetry.ui
 import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AssistMode
 import cn.falimora.poetry.core.algorithm.PoemStatus
+import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.core.algorithm.ReviewRating
+import cn.falimora.poetry.core.algorithm.ScheduleState
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.PoemEntity
 import cn.falimora.poetry.data.local.ReviewLogEntity
@@ -204,5 +206,305 @@ class UiStateComputationTest {
         assertEquals(0, state.todayPendingTasks.size)
         assertEquals(1, state.todayDoneCount)
         assertEquals(1, state.todayTotalCount)
+    }
+
+    private fun dueSnapshotJson(
+        dueMs: Long,
+        subPhase: ActiveSubPhase = ActiveSubPhase.NORMAL,
+        stability: Double = 10.0,
+        graduatedAtMs: Long? = null
+    ): String = PoetryScheduler.extractSnapshotJson(
+        ScheduleState(
+            status = PoemStatus.ACTIVE,
+            subPhase = subPhase,
+            stability = stability,
+            difficulty = 5.0,
+            nextDueAtMs = dueMs,
+            graduatedAtMs = graduatedAtMs
+        )
+    )
+
+    @Test
+    fun `review only 5 poems progress from 0_5 to 5_5 and reach ALL_DONE keeping 5 completed cards`() {
+        val now = ms(2026, 12, 24, 10, 0)
+        val dueToday = ms(2026, 12, 24, 7, 0)
+        val nextTomorrow = ms(2026, 12, 25, 7, 0)
+        val initialPoems = (1..5).map { idx ->
+            poem("p_$idx", "诗$idx", status = PoemStatus.ACTIVE).copy(
+                subPhase = ActiveSubPhase.NORMAL.name,
+                stability = 12.0,
+                nextDueAtMs = dueToday
+            )
+        }
+
+        val logs = mutableListOf<ReviewLogEntity>()
+        val poems = initialPoems.toMutableList()
+
+        // 0/5
+        val s0 = computeUiState(poems, logs, AppSettingsEntity(dailyReviewCap = 6), now, zone)
+        assertEquals(TodayHomeState.IN_PROGRESS, s0.todayHomeState)
+        assertEquals(0, s0.todayTaskDoneCount)
+        assertEquals(5, s0.todayTaskTotalCount)
+        assertEquals(5, s0.todayScrollItems.count { !it.isDoneToday })
+
+        // 逐一完成 1..5
+        for (i in 0 until 5) {
+            val target = poems[i]
+            logs.add(
+                log("l_$i", target.id, ReviewRating.GOOD, now + i * 1000L).copy(
+                    beforeSnapshotJson = dueSnapshotJson(dueToday)
+                )
+            )
+            poems[i] = target.copy(nextDueAtMs = nextTomorrow, stability = 20.0)
+
+            val si = computeUiState(poems, logs, AppSettingsEntity(dailyReviewCap = 6), now, zone)
+            assertEquals(i + 1, si.todayTaskDoneCount)
+            assertEquals(5, si.todayTaskTotalCount)
+            assertEquals(5, si.todayScrollItems.size)
+            assertEquals(i + 1, si.todayScrollItems.count { it.isDoneToday })
+            assertEquals(4 - i, si.todayScrollItems.count { !it.isDoneToday })
+            if (i < 4) {
+                assertEquals(TodayHomeState.IN_PROGRESS, si.todayHomeState)
+            } else {
+                assertEquals(TodayHomeState.ALL_DONE, si.todayHomeState)
+                assertEquals(
+                    List(5) { TodayScrollCompletionKind.REVIEW_DONE },
+                    si.todayScrollItems.map { it.completionKind }
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `graduated tier5 due poem completion counts toward today progress and keeps isGraduated`() {
+        val now = ms(2026, 12, 24, 10, 0)
+        val dueToday = ms(2026, 12, 24, 7, 0)
+        val gradAt = ms(2026, 1, 1, 7, 0)
+        val pTier5 = poem("p_5", "将进酒", status = PoemStatus.ACTIVE).copy(
+            subPhase = ActiveSubPhase.NORMAL.name,
+            stability = 120.0,
+            graduatedAtMs = gradAt,
+            nextDueAtMs = ms(2027, 3, 1, 7, 0)
+        )
+        val logs = listOf(
+            log("l_5", "p_5", ReviewRating.PERFECT, now).copy(
+                beforeSnapshotJson = dueSnapshotJson(dueToday, stability = 95.0, graduatedAtMs = gradAt)
+            )
+        )
+
+        val state = computeUiState(listOf(pTier5), logs, AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.ALL_DONE, state.todayHomeState)
+        assertEquals(1, state.todayTaskDoneCount)
+        assertEquals(1, state.todayTaskTotalCount)
+        val item = state.todayScrollItems.single()
+        assertEquals(TodayScrollCompletionKind.REVIEW_DONE, item.completionKind)
+        assertEquals(true, item.isGraduated)
+    }
+
+    @Test
+    fun `non-due free practice does not count toward progress and enters QUOTA_EXHAUSTED_NO_PLAN_DONE when cap full`() {
+        val now = ms(2026, 12, 24, 10, 0)
+        val duePast = ms(2026, 12, 23, 7, 0)
+        val futureDue = ms(2026, 12, 30, 7, 0)
+
+        // 场景 A：无待办日对未到期诗自由练习 -> 保持 NO_TASKS_TODAY
+        val pNotDue = poem("p_free", "望庐山瀑布", status = PoemStatus.ACTIVE).copy(nextDueAtMs = futureDue)
+        val freeLogs = listOf(
+            log("lf_1", "p_free", ReviewRating.GOOD, now).copy(
+                beforeSnapshotJson = dueSnapshotJson(futureDue)
+            )
+        )
+        val stateNoTasks = computeUiState(listOf(pNotDue), freeLogs, AppSettingsEntity(dailyReviewCap = 6), now, zone)
+        assertEquals(TodayHomeState.NO_TASKS_TODAY, stateNoTasks.todayHomeState)
+        assertEquals(0, stateNoTasks.todayTaskDoneCount)
+        assertEquals(0, stateNoTasks.todayTaskTotalCount)
+
+        // 场景 B：有 1 首到期诗，但配额 cap=3 被 3 首未到期自由练习占满 -> QUOTA_EXHAUSTED_NO_PLAN_DONE
+        val pDue = poem("p_due", "登鹳雀楼", status = PoemStatus.ACTIVE).copy(nextDueAtMs = duePast)
+        val freePoems = (1..3).map { i ->
+            poem("p_f$i", "自由$i", status = PoemStatus.ACTIVE).copy(nextDueAtMs = futureDue)
+        }
+        val capFullLogs = (1..3).map { i ->
+            log("l_f$i", "p_f$i", ReviewRating.GOOD, now + i * 100L).copy(
+                beforeSnapshotJson = dueSnapshotJson(futureDue)
+            )
+        }
+        val stateQuotaFull = computeUiState(
+            poems = freePoems + pDue,
+            logs = capFullLogs,
+            settings = AppSettingsEntity(dailyReviewCap = 3),
+            now = now,
+            zone = zone
+        )
+        assertEquals(TodayHomeState.QUOTA_EXHAUSTED_NO_PLAN_DONE, stateQuotaFull.todayHomeState)
+        assertEquals(0, stateQuotaFull.todayTaskDoneCount)
+        assertEquals(0, stateQuotaFull.todayTaskTotalCount)
+        assertEquals(1, stateQuotaFull.overflowDueCount)
+    }
+
+    @Test
+    fun `quota overflow 10 due with cap 6 reaches 6_6 and extra 7th review does not break 6_6`() {
+        val now = ms(2026, 12, 24, 10, 0)
+        val dueToday = ms(2026, 12, 24, 7, 0)
+        val nextTomorrow = ms(2026, 12, 25, 7, 0)
+
+        val poems = (1..10).map { i ->
+            poem("p_$i", "诗$i", status = PoemStatus.ACTIVE).copy(nextDueAtMs = dueToday)
+        }.toMutableList()
+        val logs = mutableListOf<ReviewLogEntity>()
+
+        for (i in 0 until 6) {
+            logs.add(
+                log("l_$i", poems[i].id, ReviewRating.GOOD, now + i * 1000L).copy(
+                    beforeSnapshotJson = dueSnapshotJson(dueToday)
+                )
+            )
+            poems[i] = poems[i].copy(nextDueAtMs = nextTomorrow)
+        }
+
+        val stateAtCap = computeUiState(poems, logs, AppSettingsEntity(dailyReviewCap = 6), now, zone)
+        assertEquals(TodayHomeState.ALL_DONE, stateAtCap.todayHomeState)
+        assertEquals(6, stateAtCap.todayTaskDoneCount)
+        assertEquals(6, stateAtCap.todayTaskTotalCount)
+        assertEquals(4, stateAtCap.overflowDueCount)
+
+        // 通关后额外背第 7 首到期诗
+        logs.add(
+            log("l_6", poems[6].id, ReviewRating.GOOD, now + 7000L).copy(
+                beforeSnapshotJson = dueSnapshotJson(dueToday)
+            )
+        )
+        poems[6] = poems[6].copy(nextDueAtMs = nextTomorrow)
+        val stateAfter7th = computeUiState(poems, logs, AppSettingsEntity(dailyReviewCap = 6), now, zone)
+        assertEquals(TodayHomeState.ALL_DONE, stateAfter7th.todayHomeState)
+        assertEquals(6, stateAfter7th.todayTaskDoneCount)
+        assertEquals(6, stateAfter7th.todayTaskTotalCount)
+        assertEquals(3, stateAfter7th.overflowDueCount)
+    }
+
+    @Test
+    fun `learning read practice, first recited promotion, and skipping L1 for L2`() {
+        val now = ms(2026, 12, 24, 10, 0)
+        val l1 = poem("p_l1", "咏鹅", status = PoemStatus.LEARNING, startedAtMs = 1000L)
+        val l2 = poem("p_l2", "画", status = PoemStatus.LEARNING, startedAtMs = 2000L)
+
+        // 1. 跳过 L1 直接背出 L2 -> 不计入完成卡（主学仍是 L1）
+        val l2Active = l2.copy(status = PoemStatus.ACTIVE.name, nextDueAtMs = ms(2026, 12, 25, 7, 0))
+        val skipLog = listOf(log("l_skip", "p_l2", ReviewRating.FIRST_RECITED, now))
+        val skipState = computeUiState(listOf(l1, l2Active), skipLog, AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.IN_PROGRESS, skipState.todayHomeState)
+        assertEquals(0, skipState.todayTaskDoneCount)
+        assertEquals(1, skipState.todayTaskTotalCount)
+        assertEquals("p_l1", skipState.todayScrollItems.single().poem.id)
+
+        // 2. 正常背出 L1 后 L2 补位 -> 1/2
+        val l1Active = l1.copy(status = PoemStatus.ACTIVE.name, nextDueAtMs = ms(2026, 12, 25, 7, 0))
+        val normalLog = listOf(log("l_ok", "p_l1", ReviewRating.FIRST_RECITED, now))
+        val promoteState = computeUiState(listOf(l1Active, l2), normalLog, AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.IN_PROGRESS, promoteState.todayHomeState)
+        assertEquals(1, promoteState.todayTaskDoneCount)
+        assertEquals(2, promoteState.todayTaskTotalCount)
+        assertEquals(listOf("p_l2", "p_l1"), promoteState.todayScrollItems.map { it.poem.id })
+        assertEquals(TodayScrollCompletionKind.FIRST_RECITED_DONE, promoteState.todayScrollItems[1].completionKind)
+
+        // 3. L1 仅熟读，无 L2 -> ALL_DONE (READ_PRACTICE_DONE)
+        val readLog = listOf(log("l_rp", "p_l1", ReviewRating.READ_PRACTICE, now))
+        val readState = computeUiState(listOf(l1), readLog, AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.ALL_DONE, readState.todayHomeState)
+        assertEquals(1, readState.todayTaskDoneCount)
+        assertEquals(1, readState.todayTaskTotalCount)
+        assertEquals(TodayScrollCompletionKind.READ_PRACTICE_DONE, readState.todayScrollItems.single().completionKind)
+    }
+
+    @Test
+    fun `duplicate reviews, undo, pause, soft delete, and logical day rollover`() {
+        val now = ms(2026, 12, 24, 10, 0)
+        val dueToday = ms(2026, 12, 24, 7, 0)
+        val nextTomorrow = ms(2026, 12, 25, 7, 0)
+        val p1 = poem("p_1", "静夜思", status = PoemStatus.ACTIVE).copy(nextDueAtMs = nextTomorrow)
+
+        // 重复打卡两次（第 2 次 before 已推到明天）-> 仍只计 1 首完成
+        val log1 = log("l_1", "p_1", ReviewRating.GOOD, now).copy(beforeSnapshotJson = dueSnapshotJson(dueToday))
+        val log2 = log("l_2", "p_1", ReviewRating.PERFECT, now + 5000L).copy(beforeSnapshotJson = dueSnapshotJson(nextTomorrow))
+        val dupState = computeUiState(listOf(p1), listOf(log2, log1), AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.ALL_DONE, dupState.todayHomeState)
+        assertEquals(1, dupState.todayTaskDoneCount)
+        assertEquals(1, dupState.todayTaskTotalCount)
+
+        // 撤销第 2 次 -> 第 1 次仍在，保留完成卡
+        val undo2State = computeUiState(
+            listOf(p1),
+            listOf(log1, log2.copy(revertedAtMs = now + 6000L)),
+            AppSettingsEntity(),
+            now,
+            zone
+        )
+        assertEquals(TodayHomeState.ALL_DONE, undo2State.todayHomeState)
+        assertEquals(1, undo2State.todayTaskDoneCount)
+
+        // 撤销第 1 次并还原 poem -> 退回待办与 IN_PROGRESS
+        val undo1State = computeUiState(
+            listOf(p1.copy(nextDueAtMs = dueToday)),
+            listOf(log1.copy(revertedAtMs = now + 7000L)),
+            AppSettingsEntity(),
+            now,
+            zone
+        )
+        assertEquals(TodayHomeState.IN_PROGRESS, undo1State.todayHomeState)
+        assertEquals(0, undo1State.todayTaskDoneCount)
+        assertEquals(1, undo1State.todayTaskTotalCount)
+
+        // 暂停 -> 移出完成卡
+        val pausedState = computeUiState(
+            listOf(p1.copy(status = PoemStatus.PAUSED.name)),
+            listOf(log1),
+            AppSettingsEntity(),
+            now,
+            zone
+        )
+        assertEquals(TodayHomeState.NO_TASKS_TODAY, pausedState.todayHomeState)
+        assertEquals(0, pausedState.todayTaskDoneCount)
+
+        // 软删除（poems 中已无 p_1）-> EMPTY_LIBRARY
+        val deletedState = computeUiState(emptyList(), listOf(log1), AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.EMPTY_LIBRARY, deletedState.todayHomeState)
+        assertEquals(0, deletedState.todayTaskDoneCount)
+
+        // 跨 04:00 逻辑日 -> 次日 04:05 昨日完成卡清零，进入新一天待办
+        val nextDayNow = ms(2026, 12, 25, 4, 5)
+        val rolloverState = computeUiState(listOf(p1), listOf(log1), AppSettingsEntity(dayCutoffHour = 4), nextDayNow, zone)
+        assertEquals(TodayHomeState.IN_PROGRESS, rolloverState.todayHomeState)
+        assertEquals(0, rolloverState.todayTaskDoneCount)
+        assertEquals(1, rolloverState.todayTaskTotalCount)
+    }
+
+    @Test
+    fun `server iso8601 v2 snapshot, legacy layer1_2 snapshot, and fail-closed invalid snapshot`() {
+        val now = ms(2026, 12, 24, 10, 0)
+        val p1 = poem("p_1", "静夜思", status = PoemStatus.ACTIVE).copy(nextDueAtMs = ms(2026, 12, 26, 7, 0))
+        val p2 = poem("p_2", "春晓", status = PoemStatus.ACTIVE).copy(nextDueAtMs = ms(2026, 12, 26, 7, 0))
+        val p3 = poem("p_3", "画", status = PoemStatus.ACTIVE).copy(nextDueAtMs = ms(2026, 12, 26, 7, 0))
+
+        // 服务端 ISO-8601 v2 快照（2026-12-23T23:00:00Z = 北京时间 2026-12-24 07:00，当天到期）
+        val serverV2Json = """
+            {"schemaVersion":2,"status":"ACTIVE","subPhase":"NORMAL","stability":12.0,"difficulty":5.0,"nextDueAt":"2026-12-23T23:00:00.000Z"}
+        """.trimIndent()
+        // 旧版 Layer 1/2 快照（nextDueAtMs 当天到期）
+        val legacyJson = """
+            {"status":"ACTIVE","round":2,"ef":2.5,"nextDueAtMs":${ms(2026, 12, 24, 7, 0)}}
+        """.trimIndent()
+        // 损坏/空快照 -> fail-closed 不计入
+        val invalidJson = "{}"
+
+        val logs = listOf(
+            log("l1", "p_1", ReviewRating.GOOD, now).copy(beforeSnapshotJson = serverV2Json),
+            log("l2", "p_2", ReviewRating.GOOD, now + 100L).copy(beforeSnapshotJson = legacyJson),
+            log("l3", "p_3", ReviewRating.GOOD, now + 200L).copy(beforeSnapshotJson = invalidJson)
+        )
+
+        val state = computeUiState(listOf(p1, p2, p3), logs, AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.ALL_DONE, state.todayHomeState)
+        assertEquals(2, state.todayTaskDoneCount)
+        assertEquals(listOf("p_1", "p_2"), state.todayScrollItems.map { it.poem.id })
     }
 }

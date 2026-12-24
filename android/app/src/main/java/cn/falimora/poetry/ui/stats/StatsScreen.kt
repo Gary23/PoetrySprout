@@ -92,7 +92,7 @@ fun StatsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiBox(uiState.poems.size.toString(), "已加入古诗", PoetryColors.Ink, Modifier.weight(1f))
-                    KpiBox(graduated.toString(), "硕果已毕业", PoetryColors.Success, Modifier.weight(1f))
+                    KpiBox(graduated.toString(), "已毕业", PoetryColors.Success, Modifier.weight(1f))
                     KpiBox(activeCount.toString(), "曲线巩固中", PoetryColors.Primary, Modifier.weight(1f))
                     KpiBox(learning.toString(), "初学进行中", PoetryColors.Warn, Modifier.weight(1f))
                 }

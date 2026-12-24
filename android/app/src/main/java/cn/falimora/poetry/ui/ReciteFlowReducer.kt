@@ -8,7 +8,8 @@ import kotlin.random.Random
 
 enum class AppTab(val label: String) {
     HOME("今天背"),
-    GARDEN("诗芽园"),
+    GARDEN("陈塘诗阁"),
+    RANKS("成长图鉴"),
     PARENT("家长")
 }
 
@@ -44,6 +45,29 @@ data class TodayTaskItem(
     val kind: TodayTaskKind,
     val growthTier: GrowthTier,
     val readPracticedToday: Boolean = false,
+    val isGraduated: Boolean = false
+)
+
+enum class TodayHomeState {
+    EMPTY_LIBRARY,
+    IN_PROGRESS,
+    ALL_DONE,
+    QUOTA_EXHAUSTED_NO_PLAN_DONE,
+    NO_TASKS_TODAY
+}
+
+enum class TodayScrollCompletionKind {
+    REVIEW_DONE,
+    FIRST_RECITED_DONE,
+    READ_PRACTICE_DONE
+}
+
+@Immutable
+data class TodayScrollItem(
+    val poem: PoemEntity,
+    val taskKind: TodayTaskKind,
+    val isDoneToday: Boolean,
+    val completionKind: TodayScrollCompletionKind? = null,
     val isGraduated: Boolean = false
 )
 

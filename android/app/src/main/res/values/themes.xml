@@ -1,7 +1,7 @@
 <resources>
     <style name="Theme.PoetrySprout" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">#F3ECE0</item>
-        <item name="android:navigationBarColor">#FAF6EE</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#0C2D40</item>
+        <item name="android:navigationBarColor">#082637</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

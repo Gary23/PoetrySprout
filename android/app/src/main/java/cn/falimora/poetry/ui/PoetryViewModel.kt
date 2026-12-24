@@ -8,6 +8,7 @@ import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AlgoConfig
 import cn.falimora.poetry.core.algorithm.AssistMode
 import cn.falimora.poetry.core.algorithm.ForecastDay
+import cn.falimora.poetry.core.algorithm.FsrsParams
 import cn.falimora.poetry.core.algorithm.GrowthTier
 import cn.falimora.poetry.core.algorithm.PoemStatus
 import cn.falimora.poetry.core.algorithm.PoetryScheduler
@@ -64,9 +65,18 @@ data class ReciteSessionState(
     val sessionWeakLines: Set<Int> = emptySet(),
     val enteredAtMs: Long = 0L,
     val submitting: Boolean = false,
-    val completionState: ReciteCompletionState? = null
+    val completionState: ReciteCompletionState? = null,
+    val isAuthorVisible: Boolean = false,
+    val didRevealAuthor: Boolean = false
 ) {
-    val peekCount: Int get() = revealedChars.size
+    val peekCount: Int get() = revealedChars.size + if (didRevealAuthor) 1 else 0
+
+    fun changeAssistMode(mode: AssistMode) = copy(
+        assistMode = mode,
+        isAuthorVisible = isAuthorVisible && mode != AssistMode.BLIND
+    )
+
+    fun revealAuthor() = copy(isAuthorVisible = true, didRevealAuthor = true)
 }
 
 @Immutable
@@ -94,7 +104,12 @@ data class PoetryUiState(
     val activeCount: Int = 0,
     val recoveringCount: Int = 0,
     val leechPoems: List<PoemEntity> = emptyList(),
-    val heatmap30Days: List<HeatmapDayDetail> = emptyList()
+    val heatmap30Days: List<HeatmapDayDetail> = emptyList(),
+    // P1-1：首页今日进度与完成卡纯 UI 派生字段
+    val todayScrollItems: List<TodayScrollItem> = emptyList(),
+    val todayTaskDoneCount: Int = 0,
+    val todayTaskTotalCount: Int = 0,
+    val todayHomeState: TodayHomeState = TodayHomeState.EMPTY_LIBRARY
 )
 
 @Immutable
@@ -278,6 +293,110 @@ internal fun computeUiState(
     val todayDoneCount = todayQueue.count { it.poem.id in todayActionedPoemIds }
     val todayTotalCount = todayQueue.size
 
+    // P1-1：首页今日诗卷进度、完成卡与 5 态纯函数派生（不改变既有队列与配额逻辑）
+    val poemMap = poems.associateBy { it.id }
+    val validTodayLogs = logs
+        .asSequence()
+        .filter {
+            it.revertedAtMs == null &&
+                PoetryScheduler.toLogicalDate(it.reviewedAtMs, cfg.dayCutoffHour, zone) == todayDate
+        }
+        .sortedWith(compareBy<ReviewLogEntity> { it.reviewedAtMs }.thenBy { it.id })
+        .toList()
+
+    val completedReviewItems = ArrayList<TodayScrollItem>()
+    val firstFormalLogsByPoem = validTodayLogs
+        .asSequence()
+        .filter { it.rating in FORMAL_RATINGS }
+        .distinctBy { it.poemId }
+        .toList()
+    for ((slotIndex, firstLog) in firstFormalLogsByPoem.withIndex()) {
+        if (slotIndex >= settings.dailyReviewCap) break
+        val before = PoetryScheduler.parseSnapshotForUndo(firstLog.beforeSnapshotJson) ?: continue
+        if (!PoetryScheduler.isDueToday(before, now, cfg, zone)) continue
+        val currentPoem = poemMap[firstLog.poemId] ?: continue
+        if (currentPoem.status == PoemStatus.PAUSED.name) continue
+        completedReviewItems.add(
+            TodayScrollItem(
+                poem = currentPoem,
+                taskKind = if (before.subPhase == ActiveSubPhase.RECOVER) {
+                    TodayTaskKind.RESCUE
+                } else {
+                    TodayTaskKind.REVIEW
+                },
+                isDoneToday = true,
+                completionKind = TodayScrollCompletionKind.REVIEW_DONE,
+                isGraduated = currentPoem.graduatedAtMs != null ||
+                    currentPoem.stability >= FsrsParams.GRADUATION_S
+            )
+        )
+    }
+
+    val completedFirstRecitedItems = ArrayList<TodayScrollItem>()
+    val firstRecitedLogsByPoem = validTodayLogs
+        .asSequence()
+        .filter { it.rating == ReviewRating.FIRST_RECITED.name }
+        .distinctBy { it.poemId }
+        .toList()
+    for (firstLog in firstRecitedLogsByPoem) {
+        val currentPoem = poemMap[firstLog.poemId] ?: continue
+        if (currentPoem.status == PoemStatus.PAUSED.name) continue
+        val before = PoetryScheduler.parseSnapshotForUndo(firstLog.beforeSnapshotJson)
+        if (before?.status == PoemStatus.ACTIVE || before?.status == PoemStatus.PAUSED) continue
+        val hasEarlierLearning = learning.any { other ->
+            other.id != currentPoem.id &&
+                other.startedAtMs <= firstLog.reviewedAtMs &&
+                (other.startedAtMs < currentPoem.startedAtMs ||
+                    (other.startedAtMs == currentPoem.startedAtMs && other.id < currentPoem.id))
+        }
+        if (hasEarlierLearning) continue
+        completedFirstRecitedItems.add(
+            TodayScrollItem(
+                poem = currentPoem,
+                taskKind = TodayTaskKind.LEARNING,
+                isDoneToday = true,
+                completionKind = TodayScrollCompletionKind.FIRST_RECITED_DONE,
+                isGraduated = false
+            )
+        )
+    }
+
+    val completedReadPracticeItem = if (primaryLearnTask != null && primaryLearnTask.readPracticedToday) {
+        TodayScrollItem(
+            poem = primaryLearnTask.poem,
+            taskKind = TodayTaskKind.LEARNING,
+            isDoneToday = true,
+            completionKind = TodayScrollCompletionKind.READ_PRACTICE_DONE,
+            isGraduated = false
+        )
+    } else {
+        null
+    }
+
+    val pendingItems = todayPendingTasks.map { task ->
+        TodayScrollItem(
+            poem = task.poem,
+            taskKind = task.kind,
+            isDoneToday = false,
+            completionKind = null,
+            isGraduated = task.isGraduated
+        )
+    }
+    val pendingIds = pendingItems.mapTo(HashSet()) { it.poem.id }
+    val completedItems = (completedReviewItems + completedFirstRecitedItems + listOfNotNull(completedReadPracticeItem))
+        .distinctBy { it.poem.id }
+        .filter { it.poem.id !in pendingIds }
+    val todayScrollItems = pendingItems + completedItems
+    val todayTaskDoneCount = completedItems.size
+    val todayTaskTotalCount = todayScrollItems.size
+    val todayHomeState = when {
+        poems.isEmpty() -> TodayHomeState.EMPTY_LIBRARY
+        todayPendingTasks.isNotEmpty() -> TodayHomeState.IN_PROGRESS
+        todayTaskDoneCount > 0 -> TodayHomeState.ALL_DONE
+        overflowDue > 0 -> TodayHomeState.QUOTA_EXHAUSTED_NO_PLAN_DONE
+        else -> TodayHomeState.NO_TASKS_TODAY
+    }
+
     return PoetryUiState(
         poems = poems,
         duePoems = due,
@@ -302,7 +421,11 @@ internal fun computeUiState(
         activeCount = activeCount,
         recoveringCount = recoveringCount,
         leechPoems = leechPoems,
-        heatmap30Days = heatmap30Days
+        heatmap30Days = heatmap30Days,
+        todayScrollItems = todayScrollItems,
+        todayTaskDoneCount = todayTaskDoneCount,
+        todayTaskTotalCount = todayTaskTotalCount,
+        todayHomeState = todayHomeState
     )
 }
 
@@ -388,20 +511,12 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun createFreshSession(poem: PoemEntity?, poemId: String, initialAssistMode: AssistMode? = null): ReciteSessionState {
-        val defaultMode = initialAssistMode ?: if (poem?.status == PoemStatus.LEARNING.name) {
-            AssistMode.FULL
-        } else {
-            AssistMode.BLIND
-        }
-        return ReciteSessionState(
+    private fun createFreshSession(poem: PoemEntity?, poemId: String): ReciteSessionState =
+        ReciteSessionState(
             poemId = poemId,
-            assistMode = defaultMode,
-            revealedChars = emptySet(),
-            sessionWeakLines = poem?.weakLineIndices?.toSet() ?: emptySet(),
+            sessionWeakLines = poem?.weakLineIndices?.toSet().orEmpty(),
             enteredAtMs = System.currentTimeMillis()
         )
-    }
 
     fun selectTab(tab: AppTab) {
         stopSpeaking()
@@ -506,7 +621,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         _reciteSession.value = createFreshSession(targetPoem, targetId)
     }
 
-    fun openFreePractice(poemId: String, originTab: AppTab, initialAssistMode: AssistMode? = null) {
+    fun openFreePractice(poemId: String, originTab: AppTab) {
         val targetPoem = uiState.value.poems.find { it.id == poemId } ?: return
         stopSpeaking()
         _reciteRoute.value = ReciteRoute(
@@ -514,7 +629,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
             originTab = originTab,
             queueMode = ReciteQueueMode.FREE_PRACTICE
         )
-        _reciteSession.value = createFreshSession(targetPoem, poemId, initialAssistMode)
+        _reciteSession.value = createFreshSession(targetPoem, poemId)
     }
 
     fun switchRecitePoemInRun(targetPoemId: String) {
@@ -544,7 +659,13 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 切换辅助模式时不清空 revealedChars，确保偷看门控防绕过 */
     fun setAssistMode(mode: AssistMode) {
-        _reciteSession.value = _reciteSession.value.copy(assistMode = mode)
+        _reciteSession.update { it.changeAssistMode(mode) }
+    }
+
+    fun revealReciteAuthor(poemId: String) {
+        _reciteSession.update { session ->
+            if (session.poemId == poemId) session.revealAuthor() else session
+        }
     }
 
     fun toggleRevealChar(lineIdx: Int, charIdx: Int) {
@@ -568,7 +689,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val poem = repository.importPresetPoem(preset)
             _toast.value = ToastEvent("✨ 已将《${poem.title}》加入学习计划")
-            if (openImmediately) openFreePractice(poem.id, AppTab.PARENT, AssistMode.FULL)
+            if (openImmediately) openFreePractice(poem.id, AppTab.PARENT)
         }
     }
 
@@ -585,7 +706,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val poem = repository.createCustomPoem(title, dynasty, author, lines, pinyinLines, translation, tags)
             _toast.value = ToastEvent("✨ 《${poem.title}》录入成功，已加入学习计划！")
-            if (openImmediately) openFreePractice(poem.id, AppTab.PARENT, AssistMode.FULL)
+            if (openImmediately) openFreePractice(poem.id, AppTab.PARENT)
         }
     }
 
@@ -641,7 +762,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
                     poemTitle = updated.title,
                     actionType = CompletionActionType.FIRST_RECITED,
                     headline = "哇！《${updated.title}》能自己背出来啦！",
-                    subline = "点亮初生新芽，明天早 07:00 开始巩固"
+                    subline = "点亮「一阶·灵珠初醒」，明天早 07:00 开始巩固"
                 )
                 if (_reciteRoute.value?.poemId == updated.id) {
                     _reciteSession.update { it.copy(completionState = completion) }

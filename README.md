@@ -8,11 +8,10 @@
 
 ```text
 PoetryMemorization/
-├── docs/                                # 需求文档、架构与算法设计文档、UI规范、高保真原型
+├── docs/                                # 需求文档、架构与算法设计文档、项目知识库
 │   ├── 01-需求文档.md
 │   ├── 02-设计文档.md
-│   ├── 03-UI设计稿.md
-│   └── ui-prototype.html
+│   └── knowledge/
 ├── data/
 │   └── poems-dbj-75-80.json             # 155首（75+80，含课内113首）带校对拼音与译文词库
 ├── server/                              # 阿里云私有后端（共用现有 postgres + caddy，独立 poetry 库与容器）

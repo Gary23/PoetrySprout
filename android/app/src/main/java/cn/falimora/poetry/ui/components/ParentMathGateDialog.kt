@@ -63,13 +63,13 @@ fun ParentMathGateDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = PoetryColors.CardBg,
+        containerColor = PoetryColors.ParentPanel,
         title = {
             Text(
                 text = "🔒 请大人帮忙解锁家长空间",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
-                color = PoetryColors.Ink
+                color = PoetryColors.ParentInk
             )
         },
         text = {
@@ -81,14 +81,14 @@ fun ParentMathGateDialog(
                 Text(
                     text = "防止宝贝误删古诗或修改复习规则",
                     fontSize = 12.sp,
-                    color = PoetryColors.Ink3
+                    color = PoetryColors.ParentInk2
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(PoetryColors.PaperBg)
-                        .border(1.dp, PoetryColors.Border, RoundedCornerShape(14.dp))
+                        .background(PoetryColors.ParentBg)
+                        .border(1.dp, PoetryColors.ParentBorder, RoundedCornerShape(14.dp))
                         .padding(vertical = 12.dp, horizontal = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -107,15 +107,15 @@ fun ParentMathGateDialog(
                                 .width(86.dp)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(PoetryColors.CardBg)
-                                .border(1.5.dp, PoetryColors.Primary, RoundedCornerShape(10.dp)),
+                                .background(PoetryColors.ParentPanel)
+                                .border(1.5.dp, PoetryColors.ParentFilterActive, RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = inputText.ifEmpty { "?" },
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (inputText.isEmpty()) PoetryColors.Ink3 else PoetryColors.Ink
+                                color = if (inputText.isEmpty()) PoetryColors.ParentInk2 else PoetryColors.ParentInk
                             )
                         }
                     }
@@ -208,14 +208,14 @@ fun ParentMathGateDialog(
                     }
                 },
                 enabled = !inCooldown && inputText.isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.ParentCta)
             ) {
-                Text("确认解锁", fontWeight = FontWeight.Bold)
+                Text("确认解锁", color = PoetryColors.ParentCtaText, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("先不进了", color = PoetryColors.Ink2)
+                Text("先不进了", color = PoetryColors.ParentInk2)
             }
         }
     )

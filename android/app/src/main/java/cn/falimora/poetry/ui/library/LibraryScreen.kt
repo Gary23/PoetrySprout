@@ -1,12 +1,15 @@
 package cn.falimora.poetry.ui.library
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,6 +44,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +56,7 @@ import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.PoemEntity
 import cn.falimora.poetry.data.local.ReviewLogEntity
+import cn.falimora.poetry.ui.components.GrowthRankUi
 import cn.falimora.poetry.ui.home.StatusTag
 import cn.falimora.poetry.ui.theme.PoetryColors
 import com.google.gson.JsonParser
@@ -66,6 +72,7 @@ private data class CurvePoint(
     val color: Color
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     poems: List<PoemEntity>,
@@ -130,7 +137,10 @@ fun LibraryScreen(
                 shape = RoundedCornerShape(12.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 LibFilterPill("全部", filter == "ALL") { filter = "ALL" }
                 LibFilterPill("唤醒", filter == "RECOVER") { filter = "RECOVER" }
                 LibFilterPill("巩固", filter == "ACTIVE") { filter = "ACTIVE" }
@@ -148,39 +158,47 @@ fun LibraryScreen(
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filtered, key = { it.id }) { p ->
                         val active = p.id == selectedPoem?.id
-                        val (subLabel, badgeInfo) = remember(p.id, p.version, p.updatedAtMs) {
+                        val (rank, subLabel, badgeInfo) = remember(p.id, p.version, p.updatedAtMs) {
                             val st = p.toScheduleState()
-                            val growth = PoetryScheduler.deriveGrowthTier(st)
-                            val label = when {
-                                p.status == PoemStatus.LEARNING.name -> "初学跟读 · 已读 ${p.learningReadDays} 天"
-                                p.status == PoemStatus.PAUSED.name -> "已暂停"
-                                st.subPhase == ActiveSubPhase.RECOVER -> "💧 露珠唤醒中"
-                                st.graduatedAtMs != null -> "🍎 硕果毕业 · S=${String.format("%.0f", st.stability)}天"
-                                else -> "${growth.icon} ${growth.label} · S=${String.format("%.1f", st.stability)}天"
+                            val r = GrowthRankUi.resolve(st)
+                            val label = when (r) {
+                                GrowthRankUi.LEARNING -> "${r.displayName} · 已读 ${p.learningReadDays} 天"
+                                GrowthRankUi.PAUSED -> r.displayName
+                                GrowthRankUi.RECOVER -> "${r.displayName} · S=${String.format("%.1f", st.stability)}天"
+                                else -> "${r.displayName} · S=${String.format("%.1f", st.stability)}天"
                             }
-                            val badge = when {
-                                p.status == PoemStatus.LEARNING.name -> Triple("初学中", PoetryColors.WarnSoft, Color(0xFFB86B11))
-                                p.status == PoemStatus.PAUSED.name -> Triple("已暂停", PoetryColors.BorderSoft, PoetryColors.Ink3)
-                                st.subPhase == ActiveSubPhase.RECOVER -> Triple("唤醒中", PoetryColors.RescueSoft, PoetryColors.Rescue)
-                                st.graduatedAtMs != null -> Triple("已毕业", PoetryColors.SuccessSoft, PoetryColors.Success)
-                                else -> Triple(growth.label, PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
+                            val badge = when (r) {
+                                GrowthRankUi.LEARNING -> Triple("初学", PoetryColors.WarnSoft, Color(0xFF9C5809))
+                                GrowthRankUi.PAUSED -> Triple("暂停", PoetryColors.BorderSoft, PoetryColors.Ink3)
+                                GrowthRankUi.RECOVER -> Triple("唤醒", PoetryColors.RescueSoft, PoetryColors.Rescue)
+                                GrowthRankUi.TIER_5 -> Triple("五阶", PoetryColors.SuccessSoft, PoetryColors.Success)
+                                else -> Triple(r.displayName, PoetryColors.PrimarySoft, PoetryColors.PrimaryDark)
                             }
-                            label to badge
+                            Triple(r, label, badge)
                         }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) PoetryColors.PrimarySoft else PoetryColors.PaperBg)
-                                .border(1.5.dp, if (active) PoetryColors.Primary else PoetryColors.BorderSoft, RoundedCornerShape(14.dp))
+                                .background(if (active) PoetryColors.ParentItemSelectedBg else PoetryColors.ParentItemBg)
+                                .border(
+                                    1.5.dp,
+                                    if (active) PoetryColors.ParentItemSelectedBorder else PoetryColors.BorderSoft,
+                                    RoundedCornerShape(14.dp)
+                                )
                                 .clickable {
                                     selectedId = p.id
                                     rightPaneMode = 0
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Image(
+                                painter = painterResource(rank.iconRes),
+                                contentDescription = rank.displayName,
+                                modifier = Modifier.size(30.dp)
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(p.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
                                 Text(
@@ -445,9 +463,9 @@ private fun ForecastAndLeechPanel(
                 forecast7Days.forEach { day ->
                     val barHeight = if (day.count == 0) 10.dp else (18 + (day.count.toFloat() / maxCnt) * 72).dp
                     val barColor = when {
-                        day.offset == 0 -> PoetryColors.Primary
+                        day.offset == 0 -> PoetryColors.ParentCta
                         day.count >= dailyCap -> PoetryColors.Warn
-                        else -> Color(0xFFC8E4DF)
+                        else -> PoetryColors.ParentFilterActive.copy(alpha = 0.45f)
                     }
                     val dayLbl = if (day.offset == 0) "今天" else WEEKDAY_CN[day.date.dayOfWeek.value - 1]
                     Column(

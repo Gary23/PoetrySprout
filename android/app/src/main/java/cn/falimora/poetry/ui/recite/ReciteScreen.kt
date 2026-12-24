@@ -1,8 +1,12 @@
 package cn.falimora.poetry.ui.recite
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,24 +31,33 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import cn.falimora.poetry.R
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AssistMode
 import cn.falimora.poetry.core.algorithm.PoemStatus
-import cn.falimora.poetry.core.algorithm.PoetryScheduler
 import cn.falimora.poetry.core.algorithm.ReviewRating
 import cn.falimora.poetry.core.pinyin.PinyinHelper
 import cn.falimora.poetry.data.local.PoemEntity
@@ -54,13 +67,18 @@ import cn.falimora.poetry.ui.ReciteFlowReducer
 import cn.falimora.poetry.ui.ReciteQueueMode
 import cn.falimora.poetry.ui.ReciteRoute
 import cn.falimora.poetry.ui.ReciteSessionState
+import cn.falimora.poetry.ui.components.GrowthRankUi
+import cn.falimora.poetry.ui.components.RankDetailDialog
+import cn.falimora.poetry.ui.components.SparkCelebrationOverlay
+import cn.falimora.poetry.ui.theme.LocalReducedMotion
 import cn.falimora.poetry.ui.theme.PoetryColors
+import cn.falimora.poetry.ui.theme.pressFeedback
 
 private fun AssistMode.kidLabel(): String = when (this) {
-    AssistMode.FULL -> "① 看着读"
-    AssistMode.FIRST_CHAR -> "② 看首字"
-    AssistMode.CLOZE -> "③ 挖空练"
-    AssistMode.BLIND -> "④ 遮住背"
+    AssistMode.FULL -> "看着读"
+    AssistMode.FIRST_CHAR -> "看首字"
+    AssistMode.CLOZE -> "挖空练"
+    AssistMode.BLIND -> "遮住背"
 }
 
 @Composable
@@ -73,6 +91,7 @@ fun ReciteScreen(
     onSwitchPoem: (String) -> Unit,
     onExitRecite: () -> Unit,
     onSetAssistMode: (AssistMode) -> Unit,
+    onRevealAuthor: () -> Unit,
     onToggleRevealChar: (Int, Int) -> Unit,
     onToggleWeakLine: (Int) -> Unit,
     onSpeak: (PoemEntity) -> Unit,
@@ -85,7 +104,7 @@ fun ReciteScreen(
     if (poem == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             OutlinedButton(onClick = onExitRecite) {
-                Text("返回")
+                Text("返回", color = PoetryColors.GoldLight)
             }
         }
         return
@@ -93,7 +112,7 @@ fun ReciteScreen(
 
     val settings = uiState.settings
     val st = remember(poem.id, poem.version, poem.updatedAtMs) { poem.toScheduleState() }
-    val growth = remember(st) { PoetryScheduler.deriveGrowthTier(st) }
+    val rank = remember(st) { GrowthRankUi.resolve(st) }
     val isLearning = st.status == PoemStatus.LEARNING
     val isPaused = st.status == PoemStatus.PAUSED
     val isRescue = st.subPhase == ActiveSubPhase.RECOVER
@@ -104,17 +123,18 @@ fun ReciteScreen(
     val sessionWeakLines = session.sessionWeakLines
 
     var showPinyin by remember(poem.id) { mutableStateOf(settings.showPinyinByDefault) }
-    var showTranslation by remember(poem.id) { mutableStateOf(false) }
+    var showTranslationDialog by remember(poem.id) { mutableStateOf(false) }
+    var showRankDialog by remember(poem.id) { mutableStateOf(false) }
     var showForgotModal by remember(poem.id) { mutableStateOf(false) }
     var pendingParentConfirm by remember(poem.id) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
     val backButtonLabel = when (route.originTab) {
-        AppTab.HOME -> "← 回首页"
-        AppTab.GARDEN -> "← 回诗芽园"
-        AppTab.PARENT -> "← 回家长空间"
+        AppTab.HOME -> "← 今天背"
+        AppTab.GARDEN -> "← 陈塘诗阁"
+        AppTab.RANKS -> "← 成长图鉴"
+        AppTab.PARENT -> "← 家长空间"
     }
 
-    // P1-1：随 uiState 响应式重算有效连背队列与下一首目标，避免 Room Flow 异步延迟误判全部通关
     val effectiveIds = remember(route, uiState) {
         if (route.queueMode == ReciteQueueMode.TODAY_CHALLENGE) {
             ReciteFlowReducer.resolveEffectiveChallengeIds(route, uiState)
@@ -152,586 +172,802 @@ fun ReciteScreen(
         }
     }
 
-    Row(
+    Column(
         modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 左侧 68%：宣纸沉浸背诵卷轴
-        Column(
+        // 顶部沉浸控制栏：返回 + 四档辅助模式 + 队列/自由练习状态
+        Row(
             modifier = Modifier
-                .weight(1.9f)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(24.dp))
-                .background(Brush.verticalGradient(listOf(Color(0xFFFFFDF7), Color(0xFFFAF3E6))))
-                .border(2.dp, Color(0xFFE5D9C3), RoundedCornerShape(24.dp))
-                .padding(20.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // 顶部轻工具栏：返回 + 连背进度条 + 拼音/诗意/朗读
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(onClick = onExitRecite, shape = RoundedCornerShape(10.dp)) {
-                        Text(backButtonLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    if (route.queueMode == ReciteQueueMode.TODAY_CHALLENGE && effectiveIds.isNotEmpty()) {
-                        val curIdx = effectiveIds.indexOf(poem.id).coerceAtLeast(0)
-                        if (effectiveIds.size > 1) {
-                            OutlinedButton(
-                                onClick = {
-                                    val prevIdx = (curIdx - 1 + effectiveIds.size) % effectiveIds.size
-                                    onSwitchPoem(effectiveIds[prevIdx])
-                                },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("‹", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(PoetryColors.CardBg)
-                                .border(1.dp, PoetryColors.Border, RoundedCornerShape(99.dp))
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "今日第 ${curIdx + 1}/${effectiveIds.size} 首",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PoetryColors.Ink
-                            )
-                            effectiveIds.forEach { id ->
-                                val isCurrent = id == poem.id
-                                val isDone = id in route.completedInRunIds
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (isCurrent) 11.dp else 8.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                isCurrent -> PoetryColors.Primary
-                                                isDone -> PoetryColors.Success
-                                                else -> PoetryColors.Border
-                                            }
-                                        )
-                                        .clickable(enabled = !isCurrent) { onSwitchPoem(id) }
-                                )
-                            }
-                        }
-
-                        if (effectiveIds.size > 1) {
-                            OutlinedButton(
-                                onClick = {
-                                    val nextIdx = (curIdx + 1) % effectiveIds.size
-                                    onSwitchPoem(effectiveIds[nextIdx])
-                                },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("›", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { showPinyin = !showPinyin }, shape = RoundedCornerShape(10.dp)) {
-                        Text(if (showPinyin) "拼音：开" else "拼音：关")
-                    }
-                    OutlinedButton(onClick = { showTranslation = !showTranslation }, shape = RoundedCornerShape(10.dp)) {
-                        Text(if (showTranslation) "收起诗意" else "看诗意")
-                    }
-                    Button(
-                        onClick = { if (speakingLineIndex >= 0) onStopSpeak() else onSpeak(poem) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PoetryColors.PrimarySoft,
-                            contentColor = PoetryColors.PrimaryDark
-                        ),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text(if (speakingLineIndex >= 0) "⏹ 停止朗读" else "🔊 朗读古诗", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            // 中央超大字宣纸诗文区
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = poem.title,
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Serif,
-                    color = PoetryColors.Ink
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = listOfNotNull(poem.dynasty?.let { "〔$it〕" }, poem.author).joinToString(""),
-                    fontSize = 15.sp,
-                    color = PoetryColors.Ink2
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-
-                val longPoem = poem.contentLines.size > 6
-                val charFontSize = if (longPoem) 28.sp else 36.sp
-                val boxSize = if (longPoem) 38.dp else 48.dp
-
-                poem.contentLines.forEachIndexed { li, line ->
-                    val isWeak = li in poem.weakLineIndices || li in sessionWeakLines
-                    val isSpeaking = li == speakingLineIndex
-                    val lineRevealedCols = remember(revealedChars, li) {
-                        revealedChars.filter { it.first == li }.map { it.second }.toSet()
-                    }
-                    PoemLineRow(
-                        line = line,
-                        pys = poem.pinyinLines.getOrNull(li).orEmpty(),
-                        revealedCols = lineRevealedCols,
-                        isWeak = isWeak,
-                        isSpeaking = isSpeaking,
-                        showPinyin = showPinyin,
-                        assistMode = assistMode,
-                        charFontSize = charFontSize,
-                        boxSize = boxSize,
-                        onRevealChar = { ci ->
-                            onToggleRevealChar(li, ci)
-                            if (assistMode == AssistMode.BLIND && li !in sessionWeakLines) {
-                                onToggleWeakLine(li)
-                            }
-                        }
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(PoetryColors.NavTop.copy(alpha = 0.94f), PoetryColors.NavMid.copy(alpha = 0.84f), PoetryColors.NavBottom.copy(alpha = 0.48f))
                     )
-                }
-
-                if (showTranslation && !poem.translation.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.9f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(PoetryColors.CardBg)
-                            .border(1.dp, PoetryColors.Border, RoundedCornerShape(14.dp))
-                            .padding(14.dp)
-                    ) {
-                        Text("📖 诗意助记：${poem.translation}", fontSize = 14.sp, color = PoetryColors.Ink2, lineHeight = 22.sp)
-                    }
-                }
+                )
+                .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 左侧返回按钮
+            val backInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(99.dp))
+                    .pressFeedback(backInteraction)
+                    .clickable(
+                        interactionSource = backInteraction,
+                        indication = null,
+                        onClick = onExitRecite
+                    )
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = backButtonLabel,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = PoetryColors.GoldLight
+                )
             }
 
-            // 底部 4 档阶梯辅助切换条
+            // 中间四档阶梯辅助胶囊条
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(PoetryColors.SeaDeep.copy(alpha = 0.7f))
+                    .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(99.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AssistMode.entries.forEach { mode ->
                     val active = mode == assistMode
+                    val modeInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 5.dp)
                             .clip(RoundedCornerShape(99.dp))
-                            .background(if (active) PoetryColors.Primary else PoetryColors.CardBg)
-                            .border(1.dp, if (active) PoetryColors.Primary else PoetryColors.Border, RoundedCornerShape(99.dp))
-                            .clickable { onSetAssistMode(mode) }
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                            .background(
+                                if (active) {
+                                    Brush.verticalGradient(listOf(PoetryColors.CtaRedTop, PoetryColors.CtaRedBottom))
+                                } else {
+                                    Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                                }
+                            )
+                            .pressFeedback(modeInteraction)
+                            .clickable(
+                                interactionSource = modeInteraction,
+                                indication = null
+                            ) { onSetAssistMode(mode) }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = mode.kidLabel(),
-                            color = if (active) Color.White else PoetryColors.Ink2,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) PoetryColors.CtaText else PoetryColors.SeaTextSecondary
                         )
                     }
+                }
+            }
+
+            // 右侧连背进度 / 自由练习标识
+            if (route.queueMode == ReciteQueueMode.TODAY_CHALLENGE && effectiveIds.isNotEmpty()) {
+                val curIdx = effectiveIds.indexOf(poem.id).coerceAtLeast(0)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (effectiveIds.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, PoetryColors.ScrollPanelBorder, CircleShape)
+                                .clickable {
+                                    val prevIdx = (curIdx - 1 + effectiveIds.size) % effectiveIds.size
+                                    onSwitchPoem(effectiveIds[prevIdx])
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("‹", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = PoetryColors.GoldLight)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "今日第 ${curIdx + 1}/${effectiveIds.size} 首",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PoetryColors.GoldLight
+                        )
+                        effectiveIds.forEach { id ->
+                            val isCurrent = id == poem.id
+                            val isDone = id in route.completedInRunIds
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isCurrent) 10.dp else 7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isCurrent -> PoetryColors.GoldWarm
+                                            isDone -> PoetryColors.Success
+                                            else -> Color.White.copy(alpha = 0.28f)
+                                        }
+                                    )
+                                    .clickable(enabled = !isCurrent) { onSwitchPoem(id) }
+                            )
+                        }
+                    }
+
+                    if (effectiveIds.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, PoetryColors.ScrollPanelBorder, CircleShape)
+                                .clickable {
+                                    val nextIdx = (curIdx + 1) % effectiveIds.size
+                                    onSwitchPoem(effectiveIds[nextIdx])
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("›", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = PoetryColors.GoldLight)
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(99.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "自由练习",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PoetryColors.SeaTextSecondary
+                    )
                 }
             }
         }
 
-        // 右侧 32%：去算法化成长卡片 + 连背结算卡 / 儿童友好打卡区
-        Column(
+        // 主内容双栏：左宣纸正文卷轴 + 右成长印记与打卡结算区
+        Row(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 顶部成长阶段卡（隐藏 D/S 与算法长文案）
-            Column(
+            // 左侧宣纸正文区（weight 1.95f）
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(PoetryColors.CardBg)
-                    .border(1.dp, PoetryColors.Border, RoundedCornerShape(20.dp))
-                    .padding(16.dp)
+                    .weight(1.95f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Brush.verticalGradient(listOf(PoetryColors.XuanTop, PoetryColors.XuanBottom)))
+                    .border(2.dp, PoetryColors.XuanFrame, RoundedCornerShape(22.dp))
+                    .padding(10.dp)
             ) {
-                Text(
-                    text = when {
-                        isPaused -> "⏸️ 已暂停排期"
-                        isLearning -> "📖 初学跟读（已读 ${st.learningReadDays} 天）"
-                        isRescue -> "💧 露珠温故中"
-                        isGraduated -> "🍎 大苹果毕业诗"
-                        else -> "${growth.icon} ${growth.label}"
-                    },
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = PoetryColors.Ink
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = when {
-                        isPaused -> "目前不排进今日任务，随时可以跟着听和读。"
-                        isLearning -> "先把诗读熟，能独立背出来就点亮小芽啦！"
-                        isRescue -> "昨天有点模糊，今天再来温柔背一遍就记住啦。"
-                        isGraduated -> "这首诗已经结出大苹果啦，轻松重温一下吧！"
-                        else -> "每背过一次，小树苗就会往大苹果迈进一步哦！"
-                    },
-                    fontSize = 12.sp,
-                    color = PoetryColors.Ink2,
-                    lineHeight = 18.sp
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    for (i in 1..5) {
-                        val c = when {
-                            isGraduated || i < growth.tier -> PoetryColors.Success
-                            i == growth.tier && isRescue -> PoetryColors.Rescue
-                            i == growth.tier -> PoetryColors.Primary
-                            else -> PoetryColors.BorderSoft
-                        }
-                        Box(
+                // 内嵌金线双框
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, PoetryColors.XuanFrame.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                ) {
+                    Box(
+                        modifier = Modifier.align(Alignment.TopStart).padding(5.dp).size(62.dp)
+                    ) {
+                        Image(
+                            painterResource(R.drawable.ic_rank_tier2),
+                            contentDescription = null,
+                            modifier = Modifier.align(Alignment.BottomStart).size(38.dp)
+                        )
+                        Image(
+                            painterResource(R.drawable.ic_rank_tier3),
+                            contentDescription = null,
+                            modifier = Modifier.align(Alignment.TopEnd).size(37.dp)
+                        )
+                    }
+                    Image(
+                        painterResource(R.drawable.ic_rank_tier5),
+                        contentDescription = null,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(38.dp).alpha(0.29f)
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        // 中央可滚动诗文区
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(c)
-                        )
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = poem.title,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Serif,
+                                color = PoetryColors.XuanInk,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val credit = listOfNotNull(
+                                poem.dynasty?.takeIf { it.isNotBlank() }?.let { "〔$it〕" },
+                                poem.author?.takeIf { it.isNotBlank() }
+                            ).joinToString("")
+                            if (credit.isNotEmpty()) {
+                                if (session.isAuthorVisible) {
+                                    Text(
+                                        text = credit,
+                                        fontFamily = FontFamily.Serif,
+                                        fontSize = 15.sp,
+                                        color = PoetryColors.XuanPinyin
+                                    )
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .clickable(role = Role.Button, onClick = onRevealAuthor)
+                                            .semantics { contentDescription = "显示被遮挡的作者" }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        repeat(3) {
+                                            Box(
+                                                Modifier.size(12.dp)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(PoetryColors.XuanMaskFill)
+                                                    .border(1.dp, PoetryColors.XuanMaskBorder, RoundedCornerShape(3.dp))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(18.dp))
+
+                            val longPoem = poem.contentLines.size > 6
+                            val charFontSize = if (longPoem) 28.sp else 36.sp
+                            val boxSize = if (longPoem) 38.dp else 48.dp
+
+                            poem.contentLines.forEachIndexed { li, line ->
+                                val isWeak = li in poem.weakLineIndices || li in sessionWeakLines
+                                val isSpeaking = li == speakingLineIndex
+                                val lineRevealedCols = remember(revealedChars, li) {
+                                    revealedChars.filter { it.first == li }.map { it.second }.toSet()
+                                }
+                                PoemLineRow(
+                                    line = line,
+                                    pys = poem.pinyinLines.getOrNull(li).orEmpty(),
+                                    revealedCols = lineRevealedCols,
+                                    isWeak = isWeak,
+                                    isSpeaking = isSpeaking,
+                                    showPinyin = showPinyin,
+                                    assistMode = assistMode,
+                                    charFontSize = charFontSize,
+                                    boxSize = boxSize,
+                                    onRevealChar = { ci ->
+                                        onToggleRevealChar(li, ci)
+                                        if (assistMode == AssistMode.BLIND && li !in sessionWeakLines) {
+                                            onToggleWeakLine(li)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        // 底部宣纸辅助工具栏：拼音开关 / 朗读 / 看诗意
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                XuanToolButton(
+                                    label = if (showPinyin) "拼音 · 开" else "拼音 · 关",
+                                    active = showPinyin,
+                                    onClick = { showPinyin = !showPinyin }
+                                )
+                                XuanToolButton(
+                                    label = if (speakingLineIndex >= 0) "⏹ 停止朗读" else "🔊 朗读古诗",
+                                    active = speakingLineIndex >= 0,
+                                    onClick = { if (speakingLineIndex >= 0) onStopSpeak() else onSpeak(poem) }
+                                )
+                                XuanToolButton(
+                                    label = "看诗意",
+                                    active = showTranslationDialog,
+                                    onClick = { showTranslationDialog = true }
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // 操作区 / 连背结算卡
+            // 右侧成长印记与打卡/结算区（weight 1f）
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(PoetryColors.CardBg)
-                    .border(1.dp, PoetryColors.Border, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                val completion = session.completionState
-                val alreadyCompletedActiveInRun = route.queueMode == ReciteQueueMode.TODAY_CHALLENGE &&
-                    poem.id in route.completedInRunIds &&
-                    !isLearning
+                Spacer(Modifier.fillMaxHeight(0.25f))
+                // 成长印记卡（可点击查看图鉴说明）
+                val rankInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(PoetryColors.ScrollPanelTop, PoetryColors.ScrollPanelBottom)
+                            )
+                        )
+                        .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(18.dp))
+                        .pressFeedback(rankInteraction)
+                        .clickable(
+                            interactionSource = rankInteraction,
+                            indication = null
+                        ) { showRankDialog = true }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Image(
+                        painter = painterResource(rank.iconRes),
+                        contentDescription = rank.displayName,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = rank.displayName,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PoetryColors.GoldLight
+                    )
+                }
 
-                when {
-                    isPaused -> {
-                        Text("排期已暂停", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(PoetryColors.PaperBg)
-                                .padding(14.dp)
-                        ) {
-                            Text(
-                                "⏸️ 这首古诗目前处于「暂停排期」状态，你可以自由跟读听朗读；如需恢复排期请让爸爸妈妈在「家长空间」开启。",
-                                fontSize = 13.sp,
-                                color = PoetryColors.Ink2,
-                                lineHeight = 20.sp
+                // 操作与结算区
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(PoetryColors.ScrollPanelTop, PoetryColors.ScrollPanelBottom)
                             )
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
-                        OutlinedButton(
-                            onClick = onExitRecite,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(backButtonLabel)
-                        }
-                    }
+                        )
+                        .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(18.dp))
+                ) {
+                    val completion = session.completionState
+                    val alreadyCompletedActiveInRun = route.queueMode == ReciteQueueMode.TODAY_CHALLENGE &&
+                        poem.id in route.completedInRunIds &&
+                        !isLearning
 
-                    completion != null -> {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Brush.verticalGradient(listOf(PoetryColors.SuccessSoft, PoetryColors.PaperBg)))
-                                .border(1.5.dp, Color(0xFFBFE6CC), RoundedCornerShape(16.dp))
-                                .padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = if (route.queueMode == ReciteQueueMode.TODAY_CHALLENGE && nextPendingPoem == null) "🏆" else "🎉",
-                                fontSize = 38.sp
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = completion.headline,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PoetryColors.Ink
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = completion.subline,
-                                fontSize = 12.sp,
-                                color = PoetryColors.Ink2
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            if (route.queueMode == ReciteQueueMode.TODAY_CHALLENGE) {
-                                if (nextPendingPoem != null) {
-                                    Button(
-                                        onClick = { onSwitchPoem(nextPendingPoem.id) },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(50.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
-                                    ) {
-                                        Text(
-                                            text = "▶ 下一首：《${nextPendingPoem.title}》（还剩 $remainingPendingCount 首）",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    OutlinedButton(
-                                        onClick = onExitRecite,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Text("先回首页休息")
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = onExitRecite,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(50.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Success)
-                                    ) {
-                                        Text("🏆 今日古诗全部通关！回首页", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            } else {
-                                Button(
-                                    onClick = onExitRecite,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        when {
+                            isPaused -> {
+                                Text(
+                                    text = "云中小憩（已暂停）",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PoetryColors.GoldLight
+                                )
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(48.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .padding(14.dp)
                                 ) {
-                                    Text(backButtonLabel, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "这首古诗目前处于「云中小憩」暂停排期状态，你可以自由跟读听朗读；如需恢复排期请让爸爸妈妈在「家长空间」开启。",
+                                        fontSize = 13.sp,
+                                        color = PoetryColors.SeaTextSecondary,
+                                        lineHeight = 20.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = onExitRecite,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(backButtonLabel, color = PoetryColors.GoldLight)
                                 }
                             }
-                        }
 
-                        TextButton(
-                            onClick = { onUndoFromRecite(poem.id) },
-                            enabled = !session.submitting,
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        ) {
-                            Text("↩️ 点错了？撤销这次打卡", fontSize = 12.sp, color = PoetryColors.Ink3)
-                        }
-                    }
-
-                    alreadyCompletedActiveInRun -> {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(PoetryColors.PaperBg)
-                                .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(16.dp))
-                                .padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text("✅", fontSize = 34.sp)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("这首今天已经完成啦！", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("可以点上面「🔊 朗读古诗」再听一遍", fontSize = 12.sp, color = PoetryColors.Ink2)
-                            Spacer(modifier = Modifier.height(14.dp))
-                            if (nextPendingPoem != null) {
-                                Button(
-                                    onClick = { onSwitchPoem(nextPendingPoem.id) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                            completion != null -> {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(PoetryColors.SeaDeep.copy(alpha = 0.55f))
+                                        .border(1.dp, PoetryColors.GoldLight.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
                                 ) {
-                                    Text("▶ 继续下一首：《${nextPendingPoem.title}》")
+                                    Image(
+                                        painter = painterResource(rank.iconRes),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(56.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = completion.headline,
+                                        fontFamily = FontFamily.Serif,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PoetryColors.GoldLight,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = completion.subline,
+                                        fontSize = 12.sp,
+                                        color = PoetryColors.SeaTextSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+
+                                    if (route.queueMode == ReciteQueueMode.TODAY_CHALLENGE) {
+                                        if (nextPendingPoem != null) {
+                                            Button(
+                                                onClick = { onSwitchPoem(nextPendingPoem.id) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp),
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = PoetryColors.CtaRedBottom,
+                                                    contentColor = PoetryColors.CtaText
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = "下一首 · 《${nextPendingPoem.title}》（剩 $remainingPendingCount 首）",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            OutlinedButton(
+                                                onClick = onExitRecite,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Text("先回首页休息", color = PoetryColors.SeaTextSecondary)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = onExitRecite,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp),
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = PoetryColors.CtaRedBottom,
+                                                    contentColor = PoetryColors.CtaText
+                                                )
+                                            ) {
+                                                Text("今日通关 · 回到首页", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = onExitRecite,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(46.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = PoetryColors.CtaRedBottom,
+                                                contentColor = PoetryColors.CtaText
+                                            )
+                                        ) {
+                                            Text(backButtonLabel, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
-                            } else {
-                                OutlinedButton(onClick = onExitRecite, modifier = Modifier.fillMaxWidth()) {
-                                    Text(backButtonLabel)
+
+                                TextButton(
+                                    onClick = { onUndoFromRecite(poem.id) },
+                                    enabled = !session.submitting,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Text("↩️ 撤销刚才的打卡", fontSize = 12.sp, color = PoetryColors.SeaTextMuted)
                                 }
                             }
-                        }
-                        TextButton(
-                            onClick = { onUndoFromRecite(poem.id) },
-                            enabled = !session.submitting,
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        ) {
-                            Text("↩️ 撤销刚才打卡", fontSize = 12.sp, color = PoetryColors.Ink3)
-                        }
-                    }
 
-                    isLearning -> {
-                        Text("初学跟读与通关", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
-                        if (poem.id in uiState.todayReadPracticePoemIds) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(PoetryColors.SuccessSoft)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
+                            alreadyCompletedActiveInRun -> {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(PoetryColors.SeaDeep.copy(alpha = 0.45f))
+                                        .border(1.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(16.dp))
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text("✓", fontSize = 32.sp, color = PoetryColors.GoldLight, fontWeight = FontWeight.Bold)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "这首今天已经完成啦！",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PoetryColors.GoldLight
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "可以点「🔊 朗读古诗」再听一遍",
+                                        fontSize = 12.sp,
+                                        color = PoetryColors.SeaTextSecondary
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    if (nextPendingPoem != null) {
+                                        Button(
+                                            onClick = { onSwitchPoem(nextPendingPoem.id) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = PoetryColors.CtaRedBottom,
+                                                contentColor = PoetryColors.CtaText
+                                            )
+                                        ) {
+                                            Text("下一首 · 《${nextPendingPoem.title}》")
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = onExitRecite, modifier = Modifier.fillMaxWidth()) {
+                                            Text(backButtonLabel, color = PoetryColors.GoldLight)
+                                        }
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { onUndoFromRecite(poem.id) },
+                                    enabled = !session.submitting,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Text("↩️ 撤销刚才的打卡", fontSize = 12.sp, color = PoetryColors.SeaTextMuted)
+                                }
+                            }
+
+                            isLearning -> {
                                 Text(
-                                    text = "✓ 今天已经熟读过啦，可以直接挑战自己背哦",
-                                    fontSize = 11.sp,
-                                    color = PoetryColors.Success,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "初学跟读与通关",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PoetryColors.GoldLight
+                                )
+                                if (poem.id in uiState.todayReadPracticePoemIds) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(PoetryColors.GoldLight.copy(alpha = 0.16f))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "✓ 今天已经熟读过啦，可以直接挑战自己背哦",
+                                            fontSize = 11.sp,
+                                            color = PoetryColors.GoldLight,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                RatingActionButton(
+                                    emoji = "📖",
+                                    title = "跟着读完一遍",
+                                    subtitle = "记录今日熟读，不用急着背出",
+                                    bg = Color.White.copy(alpha = 0.08f),
+                                    border = PoetryColors.ScrollPanelBorder,
+                                    enabled = !session.submitting,
+                                    onClick = { onReadPractice(poem.id) }
+                                )
+                                RatingActionButton(
+                                    emoji = "🌟",
+                                    title = "我能自己背出来！",
+                                    subtitle = "点亮「一阶·灵珠初醒」，明天开始巩固",
+                                    bg = PoetryColors.CtaRedBottom.copy(alpha = 0.35f),
+                                    border = PoetryColors.CtaGoldBorder.copy(alpha = 0.7f),
+                                    enabled = !session.submitting,
+                                    onClick = { triggerWithParentLock("首次独立背出通关") { onFirstRecited(poem.id) } }
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.06f))
+                                        .padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = "不会读的字点「🔊 朗读古诗」，或用上方「看着读 → 遮住背」一步步练熟。",
+                                        fontSize = 12.sp,
+                                        color = PoetryColors.SeaTextSecondary,
+                                        lineHeight = 18.sp
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                val isGated = assistMode != AssistMode.BLIND || session.peekCount > 0
+
+                                Text(
+                                    text = "背得怎么样？",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PoetryColors.GoldLight
+                                )
+                                if (isGated) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(PoetryColors.GoldWarm.copy(alpha = 0.16f))
+                                            .border(1.dp, PoetryColors.GoldWarm.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "用了小提示，明天再不看字背一遍就过关啦",
+                                            fontSize = 11.sp,
+                                            color = PoetryColors.GoldLight
+                                        )
+                                    }
+                                }
+                                RatingActionButton(
+                                    emoji = "🌟",
+                                    title = "一下子背出来",
+                                    subtitle = "记得很牢，真棒！",
+                                    bg = Color.White.copy(alpha = 0.10f),
+                                    border = PoetryColors.GoldLight.copy(alpha = 0.55f),
+                                    enabled = !session.submitting,
+                                    onClick = {
+                                        triggerWithParentLock("提交评价：一下子背出来") {
+                                            onSubmitReview(poem.id, ReviewRating.PERFECT)
+                                        }
+                                    }
+                                )
+                                RatingActionButton(
+                                    emoji = "👍",
+                                    title = "想了想背出来",
+                                    subtitle = "稍微想了一下下，顺利过关",
+                                    bg = Color.White.copy(alpha = 0.08f),
+                                    border = PoetryColors.ScrollPanelBorder,
+                                    enabled = !session.submitting,
+                                    onClick = {
+                                        triggerWithParentLock("提交评价：想了想背出来") {
+                                            onSubmitReview(poem.id, ReviewRating.GOOD)
+                                        }
+                                    }
+                                )
+                                RatingActionButton(
+                                    emoji = "💡",
+                                    title = "提醒了才背出",
+                                    subtitle = "明天再来轻松巩固一下",
+                                    bg = PoetryColors.GoldWarm.copy(alpha = 0.12f),
+                                    border = PoetryColors.GoldWarm.copy(alpha = 0.45f),
+                                    enabled = !session.submitting,
+                                    onClick = {
+                                        triggerWithParentLock("提交评价：提醒了才背出") {
+                                            onSubmitReview(poem.id, ReviewRating.FUZZY)
+                                        }
+                                    }
+                                )
+                                RatingActionButton(
+                                    emoji = "🔄",
+                                    title = "忘了，再读一遍",
+                                    subtitle = "马上打开全文跟着读熟",
+                                    bg = PoetryColors.CtaRedBottom.copy(alpha = 0.25f),
+                                    border = PoetryColors.CtaRedTop.copy(alpha = 0.55f),
+                                    enabled = !session.submitting,
+                                    onClick = {
+                                        onSetAssistMode(AssistMode.FULL)
+                                        showForgotModal = true
+                                    }
                                 )
                             }
                         }
-                        RatingActionButton(
-                            emoji = "📖",
-                            title = "跟着读完一遍",
-                            subtitle = "记录今日熟读，不用急着背出",
-                            bg = PoetryColors.WarnSoft,
-                            border = Color(0xFFF2D2A2),
-                            enabled = !session.submitting,
-                            onClick = { onReadPractice(poem.id) }
-                        )
-                        RatingActionButton(
-                            emoji = "🌟",
-                            title = "我能自己背出来！",
-                            subtitle = "点亮小芽，明天开始巩固",
-                            bg = PoetryColors.SuccessSoft,
-                            border = Color(0xFFBFE6CC),
-                            enabled = !session.submitting,
-                            onClick = { triggerWithParentLock("首次独立背出通关") { onFirstRecited(poem.id) } }
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(PoetryColors.PaperBg)
-                                .padding(12.dp)
-                        ) {
-                            Text(
-                                "💡 不会读的字点上面「🔊 朗读古诗」，或用下方「① 看着读 → ④ 遮住背」一步步练熟。",
-                                fontSize = 12.sp,
-                                color = PoetryColors.Ink2,
-                                lineHeight = 19.sp
-                            )
-                        }
                     }
 
-                    else -> {
-                        val isGated = assistMode != AssistMode.BLIND || session.peekCount > 0
-
-                        Text("背完选一个最像自己的表现吧", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink2)
-                        if (isGated) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(PoetryColors.WarnSoft)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "💧 用了小提示，明天再不看字背一遍就过关啦",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF9C5809)
-                                )
-                            }
-                        }
-                        RatingActionButton(
-                            emoji = "🌟",
-                            title = "一下子背出来",
-                            subtitle = "记得很牢，真棒！",
-                            bg = Color(0xFFF4FBF6),
-                            border = Color(0xFFBFE6CC),
-                            enabled = !session.submitting,
-                            onClick = { triggerWithParentLock("提交评价：一下子背出来") { onSubmitReview(poem.id, ReviewRating.PERFECT) } }
-                        )
-                        RatingActionButton(
-                            emoji = "👍",
-                            title = "想了想背出来",
-                            subtitle = "稍微想了一下下，顺利过关",
-                            bg = Color(0xFFF3FAF8),
-                            border = Color(0xFFBFE2DC),
-                            enabled = !session.submitting,
-                            onClick = { triggerWithParentLock("提交评价：想了想背出来") { onSubmitReview(poem.id, ReviewRating.GOOD) } }
-                        )
-                        RatingActionButton(
-                            emoji = "💡",
-                            title = "提醒了才背出",
-                            subtitle = "明天再来轻松巩固一下",
-                            bg = Color(0xFFFFF9EE),
-                            border = Color(0xFFF2D2A2),
-                            enabled = !session.submitting,
-                            onClick = { triggerWithParentLock("提交评价：提醒了才背出") { onSubmitReview(poem.id, ReviewRating.FUZZY) } }
-                        )
-                        RatingActionButton(
-                            emoji = "🔄",
-                            title = "忘了，再读一遍",
-                            subtitle = "马上打开全文跟着读熟",
-                            bg = Color(0xFFFFF5F3),
-                            border = Color(0xFFF2C4BB),
-                            enabled = !session.submitting,
-                            onClick = {
-                                onSetAssistMode(AssistMode.FULL)
-                                showForgotModal = true
-                            }
-                        )
-                    }
+                    // 打卡成功金色火花散射（非阻塞，低动画模式下自动跳过）
+                    SparkCelebrationOverlay(triggerKey = completion)
                 }
             }
         }
+    }
+
+    if (showRankDialog) {
+        RankDetailDialog(
+            rank = rank,
+            onDismiss = { showRankDialog = false }
+        )
+    }
+
+    if (showTranslationDialog) {
+        AlertDialog(
+            onDismissRequest = { showTranslationDialog = false },
+            containerColor = PoetryColors.XuanTop,
+            title = {
+                Text(
+                    text = "《${poem.title}》诗意",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    color = PoetryColors.XuanInk
+                )
+            },
+            text = {
+                Text(
+                    text = poem.translation?.takeIf { it.isNotBlank() }
+                        ?: "这首古诗暂未录入诗意译文，可以请爸爸妈妈在「家长空间」补充哦。",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 15.sp,
+                    lineHeight = 24.sp,
+                    color = PoetryColors.ParentInk
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showTranslationDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.ParentCta)
+                ) {
+                    Text("知道了", color = PoetryColors.ParentCtaText, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     if (pendingParentConfirm != null) {
         val (label, action) = pendingParentConfirm!!
         AlertDialog(
             onDismissRequest = { pendingParentConfirm = null },
-            containerColor = PoetryColors.CardBg,
-            title = { Text("🔒 家长防误触确认", fontWeight = FontWeight.Bold) },
-            text = { Text("确认由家长核验后执行「$label」吗？", fontSize = 14.sp, color = PoetryColors.Ink2) },
+            containerColor = PoetryColors.ParentPanel,
+            title = { Text("🔒 家长防误触确认", fontWeight = FontWeight.Bold, color = PoetryColors.ParentInk) },
+            text = { Text("确认由家长核验后执行「$label」吗？", fontSize = 14.sp, color = PoetryColors.ParentInk2) },
             confirmButton = {
                 Button(
                     onClick = {
                         pendingParentConfirm = null
                         action()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary)
+                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.ParentCta)
                 ) {
-                    Text("确认提交")
+                    Text("确认提交", color = PoetryColors.ParentCtaText)
                 }
             },
             dismissButton = {
                 OutlinedButton(onClick = { pendingParentConfirm = null }) {
-                    Text("取消")
+                    Text("取消", color = PoetryColors.ParentInk2)
                 }
             }
         )
@@ -740,7 +976,7 @@ fun ReciteScreen(
     if (showForgotModal) {
         val rescuePlanDesc = when {
             isGraduated ->
-                "不会失去「大苹果毕业勋章」哦！请先照着全文再完整读背 1 遍，明天再来温柔巩固一次。"
+                "不会失去「五阶·莲花重生」毕业记录哦！请先照着全文再完整读背 1 遍，进入「莲心复燃」唤醒阶段，明天再来温柔巩固一次。"
             isRescue ->
                 "唤醒过程中卡壳很正常！请先照着全文再完整读背 1 遍，明天继续轻松巩固。"
             st.subPhase == ActiveSubPhase.EARLY_1 || st.subPhase == ActiveSubPhase.EARLY_2 || st.stability < 4.0 ->
@@ -751,9 +987,23 @@ fun ReciteScreen(
 
         AlertDialog(
             onDismissRequest = { showForgotModal = false },
-            containerColor = PoetryColors.CardBg,
-            title = { Text("💛 没关系，忘掉很正常！", fontWeight = FontWeight.Bold) },
-            text = { Text(rescuePlanDesc, fontSize = 14.sp, lineHeight = 22.sp, color = PoetryColors.Ink2) },
+            containerColor = PoetryColors.XuanTop,
+            title = {
+                Text(
+                    text = "没关系，忘掉很正常！",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    color = PoetryColors.XuanInk
+                )
+            },
+            text = {
+                Text(
+                    text = rescuePlanDesc,
+                    fontSize = 14.sp,
+                    lineHeight = 22.sp,
+                    color = PoetryColors.ParentInk
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -762,16 +1012,49 @@ fun ReciteScreen(
                             onSubmitReview(poem.id, ReviewRating.FORGOT)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Rescue)
+                    colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.ParentCta)
                 ) {
-                    Text("已经读熟 1 遍啦")
+                    Text("已经读熟 1 遍啦", color = PoetryColors.ParentCtaText, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 OutlinedButton(onClick = { showForgotModal = false }) {
-                    Text("先继续跟读")
+                    Text("先继续跟读", color = PoetryColors.ParentInk2)
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun XuanToolButton(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(if (active) PoetryColors.ParentFilterActive else PoetryColors.XuanMaskFill)
+            .border(
+                1.dp,
+                if (active) PoetryColors.ParentFilterActive else PoetryColors.XuanFrame,
+                RoundedCornerShape(99.dp)
+            )
+            .pressFeedback(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) Color.White else PoetryColors.XuanInk
         )
     }
 }
@@ -786,21 +1069,28 @@ private fun RatingActionButton(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(bg)
-            .border(1.5.dp, border, RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .border(1.dp, border, RoundedCornerShape(14.dp))
+            .pressFeedback(interactionSource, enabled = enabled)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
+            .padding(horizontal = 13.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(emoji, fontSize = 24.sp)
+        Text(emoji, fontSize = 22.sp)
         Column {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
-            Text(subtitle, fontSize = 11.sp, color = PoetryColors.Ink2)
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = PoetryColors.SeaTextPrimary)
+            Text(subtitle, fontSize = 11.sp, color = PoetryColors.SeaTextSecondary)
         }
     }
 }
@@ -816,12 +1106,13 @@ private fun PoemLineRow(
     showPinyin: Boolean,
     assistMode: AssistMode,
     charFontSize: TextUnit,
-    boxSize: androidx.compose.ui.unit.Dp,
+    boxSize: Dp,
     onRevealChar: (Int) -> Unit
 ) {
+    val reducedMotion = LocalReducedMotion.current
     val lineBg = when {
         isSpeaking -> PoetryColors.PrimarySoft
-        isWeak -> PoetryColors.WarnSoft.copy(alpha = 0.65f)
+        isWeak -> PoetryColors.WarnSoft.copy(alpha = 0.72f)
         else -> Color.Transparent
     }
     val rowModifier = Modifier
@@ -843,6 +1134,20 @@ private fun PoemLineRow(
             val masked = initiallyMasked && !isRevealed
             val pyText = pys.getOrNull(ci).orEmpty()
 
+            val revealAnim = remember(isRevealed, reducedMotion) {
+                Animatable(if (isRevealed && !reducedMotion) 0f else 1f)
+            }
+            LaunchedEffect(isRevealed, reducedMotion) {
+                if (isRevealed && !reducedMotion) {
+                    revealAnim.snapTo(0f)
+                    revealAnim.animateTo(1f, tween(durationMillis = 200))
+                } else {
+                    revealAnim.snapTo(1f)
+                }
+            }
+            val charAlpha = if (masked || !isRevealed || reducedMotion) 1f else revealAnim.value
+            val charScale = if (masked || !isRevealed || reducedMotion) 1f else (0.88f + 0.12f * revealAnim.value)
+
             Column(
                 modifier = Modifier
                     .padding(horizontal = if (isPunct) 1.dp else 3.dp)
@@ -853,7 +1158,8 @@ private fun PoemLineRow(
                     Text(
                         text = if (masked || isPunct) " " else pyText,
                         fontSize = 13.sp,
-                        color = PoetryColors.Pinyin
+                        color = PoetryColors.XuanPinyin,
+                        modifier = Modifier.graphicsLayer { alpha = charAlpha }
                     )
                 }
                 Box(
@@ -862,13 +1168,13 @@ private fun PoemLineRow(
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             when {
-                                masked -> PoetryColors.MaskFill
+                                masked -> PoetryColors.XuanMaskFill
                                 isRevealed -> PoetryColors.WarnSoft
                                 else -> Color.Transparent
                             }
                         )
                         .then(
-                            if (masked) Modifier.border(1.5.dp, PoetryColors.MaskBorder, RoundedCornerShape(10.dp))
+                            if (masked) Modifier.border(1.5.dp, PoetryColors.XuanMaskBorder, RoundedCornerShape(10.dp))
                             else Modifier
                         ),
                     contentAlignment = Alignment.Center
@@ -879,8 +1185,13 @@ private fun PoemLineRow(
                         fontFamily = FontFamily.Serif,
                         color = when {
                             isPunct -> PoetryColors.Ink3
-                            isRevealed -> Color(0xFF9C5809)
-                            else -> PoetryColors.Ink
+                            isRevealed -> PoetryColors.ParentCta
+                            else -> PoetryColors.XuanInk
+                        },
+                        modifier = Modifier.graphicsLayer {
+                            alpha = charAlpha
+                            scaleX = charScale
+                            scaleY = charScale
                         }
                     )
                 }

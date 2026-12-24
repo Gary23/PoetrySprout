@@ -60,32 +60,40 @@ fun ParentSpaceScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(PoetryColors.ParentSubNavBg)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 ParentSubTab.entries.forEach { sub ->
                     val selected = sub == parentSubTab
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) PoetryColors.Ink else PoetryColors.CardBg)
-                            .border(
-                                1.dp,
-                                if (selected) PoetryColors.Ink else PoetryColors.Border,
-                                RoundedCornerShape(12.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(
+                                if (selected) PoetryColors.ParentSubNavActiveBg else Color.Transparent
                             )
                             .clickable { onSelectSubTab(sub) }
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = sub.label,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (selected) Color.White else PoetryColors.Ink2
+                            color = if (selected) {
+                                PoetryColors.ParentSubNavActiveText
+                            } else {
+                                PoetryColors.ParentSubNavText
+                            }
                         )
                     }
                 }
             }
             OutlinedButton(onClick = onLockAndExit) {
-                Text("← 返回孩子视图")
+                Text("← 返回孩子视图", color = PoetryColors.ParentInk)
             }
         }
 

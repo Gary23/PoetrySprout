@@ -116,6 +116,7 @@ private fun ModeSwitchTab(label: String, selected: Boolean, onClick: () -> Unit)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PresetCatalogPane(
     presets: List<IndexedPresetPoem>,
@@ -173,7 +174,10 @@ private fun PresetCatalogPane(
                 shape = RoundedCornerShape(12.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 FilterChipBtn("全部 155", filter == "ALL") { filter = "ALL" }
                 FilterChipBtn("必背 75", filter == "P1") { filter = "P1" }
                 FilterChipBtn("拓展 80", filter == "P2") { filter = "P2" }
