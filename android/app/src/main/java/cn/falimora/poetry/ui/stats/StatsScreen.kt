@@ -1,11 +1,17 @@
 package cn.falimora.poetry.ui.stats
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,10 +23,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -43,8 +53,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.falimora.poetry.BuildConfig
 import cn.falimora.poetry.data.local.AppSettingsEntity
+import cn.falimora.poetry.data.local.ChildProfileValidator
+import cn.falimora.poetry.data.local.NicknameValidation
 import cn.falimora.poetry.ui.HeatmapDayDetail
 import cn.falimora.poetry.ui.PoetryUiState
+import cn.falimora.poetry.ui.components.ChildAvatar
 import cn.falimora.poetry.ui.home.StatusTag
 import cn.falimora.poetry.ui.theme.PoetryColors
 import kotlin.math.roundToInt
@@ -54,7 +67,11 @@ fun StatsScreen(
     uiState: PoetryUiState,
     cloudEmail: String?,
     syncing: Boolean,
-    onUpdateSettings: ((AppSettingsEntity) -> AppSettingsEntity) -> Unit,
+    onUpdateSyncedSettings: ((AppSettingsEntity) -> AppSettingsEntity) -> Unit,
+    onUpdateChildNickname: (String) -> Unit,
+    onPickAvatarUri: (Uri) -> Unit,
+    onResetAvatar: () -> Unit,
+    onUpdateServerBaseUrl: (String) -> Unit,
     onCloudLogin: (String, String, Boolean, String?) -> Unit,
     onCloudLogout: () -> Unit,
     onSyncNow: (String?) -> Unit
@@ -67,6 +84,27 @@ fun StatsScreen(
     var emailInput by remember { mutableStateOf("") }
     var pwdInput by remember { mutableStateOf("") }
     var serverUrlInput by remember(s.serverBaseUrl) { mutableStateOf(s.serverBaseUrl) }
+    var nicknameInput by remember(s.childNickname) { mutableStateOf(s.childNickname) }
+
+    val getContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) onPickAvatarUri(uri)
+    }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickAvatarUri(uri)
+    }
+    val launchAvatarPicker = {
+        try {
+            photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (_: ActivityNotFoundException) {
+            getContentLauncher.launch("image/*")
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxSize(),
@@ -201,7 +239,7 @@ fun StatsScreen(
             }
         }
 
-        // 右侧：艾宾浩斯纯天级设置 + 阿里云服务器登录与同步
+        // 右侧：孩子资料 + 艾宾浩斯纯天级设置 + 阿里云服务器登录与同步
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -213,6 +251,129 @@ fun StatsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 孩子资料卡片（头像相册选图 + 名称编辑 + 同步状态提示）
+            val nicknameValidation = remember(nicknameInput) { ChildProfileValidator.validate(nicknameInput) }
+            val cleanedLen = remember(nicknameInput) {
+                val trimmed = nicknameInput.replace(Regex("\\p{Cc}+"), "").trim()
+                trimmed.codePointCount(0, trimmed.length)
+            }
+            val nicknameChangedAndValid = nicknameValidation is NicknameValidation.Valid &&
+                nicknameValidation.normalized != s.childNickname
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(PoetryColors.PaperBg)
+                    .border(1.dp, PoetryColors.BorderSoft, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("孩子资料", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
+                    val pendingProfileSync = s.profileDirty || s.avatarDirty
+                    StatusTag(
+                        text = if (pendingProfileSync) "待同步云端" else "本地已保存",
+                        bgColor = if (pendingProfileSync) PoetryColors.WarnSoft else PoetryColors.PrimarySoft,
+                        textColor = if (pendingProfileSync) Color(0xFFB86B11) else PoetryColors.PrimaryDark
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(66.dp)
+                                .clickable { launchAvatarPicker() }
+                        ) {
+                            ChildAvatar(
+                                avatarLocalPath = s.avatarLocalPath,
+                                nickname = s.childNickname,
+                                size = 64.dp,
+                                borderColor = PoetryColors.GoldWarm
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(PoetryColors.ParentCta)
+                                    .border(1.5.dp, Color.White, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoCamera,
+                                    contentDescription = "更换头像",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = launchAvatarPicker,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("从相册选图", fontSize = 11.sp)
+                        }
+                        if (s.avatarLocalPath != null) {
+                            TextButton(
+                                onClick = onResetAvatar,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("恢复默认", fontSize = 11.sp, color = PoetryColors.Ink2)
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = nicknameInput,
+                            onValueChange = { nicknameInput = it },
+                            label = { Text("孩子名称（$cleanedLen/${ChildProfileValidator.MAX_CODE_POINTS}）", fontSize = 11.sp) },
+                            isError = nicknameValidation is NicknameValidation.Invalid,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (nicknameValidation is NicknameValidation.Invalid) {
+                            Text(
+                                text = nicknameValidation.errorMessage,
+                                fontSize = 11.sp,
+                                color = PoetryColors.Rescue
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("首页问候语与云端同步共用此名称", fontSize = 11.sp, color = PoetryColors.Ink3)
+                            Button(
+                                onClick = { onUpdateChildNickname(nicknameInput) },
+                                enabled = nicknameChangedAndValid,
+                                colors = ButtonDefaults.buttonColors(containerColor = PoetryColors.Primary),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text("保存名称", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
             Text("记忆节奏与家长设置", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
 
             // 稳固模式 93% / 轻松模式 90% 双选切换卡片
@@ -224,7 +385,7 @@ fun StatsScreen(
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (isSolid) PoetryColors.PrimarySoft else PoetryColors.PaperBg)
                         .border(1.5.dp, if (isSolid) PoetryColors.Primary else PoetryColors.Border, RoundedCornerShape(14.dp))
-                        .clickable { onUpdateSettings { it.copy(targetRetention = 0.93) } }
+                        .clickable { onUpdateSyncedSettings { it.copy(targetRetention = 0.93) } }
                         .padding(12.dp)
                 ) {
                     Text("🛡️ 稳固模式 (93%)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
@@ -237,7 +398,7 @@ fun StatsScreen(
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (!isSolid) PoetryColors.PrimarySoft else PoetryColors.PaperBg)
                         .border(1.5.dp, if (!isSolid) PoetryColors.Primary else PoetryColors.Border, RoundedCornerShape(14.dp))
-                        .clickable { onUpdateSettings { it.copy(targetRetention = 0.90) } }
+                        .clickable { onUpdateSyncedSettings { it.copy(targetRetention = 0.90) } }
                         .padding(12.dp)
                 ) {
                     Text("🌿 轻松模式 (90%)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PoetryColors.Ink)
@@ -259,7 +420,7 @@ fun StatsScreen(
                     onValueChangeFinished = {
                         val target = sliderCap.roundToInt()
                         if (target != s.dailyReviewCap) {
-                            onUpdateSettings { it.copy(dailyReviewCap = target) }
+                            onUpdateSyncedSettings { it.copy(dailyReviewCap = target) }
                         }
                     },
                     valueRange = 3f..15f,
@@ -275,7 +436,7 @@ fun StatsScreen(
                 }
                 Switch(
                     checked = s.showPinyinByDefault,
-                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showPinyinByDefault = checked) } }
+                    onCheckedChange = { checked -> onUpdateSyncedSettings { it.copy(showPinyinByDefault = checked) } }
                 )
             }
 
@@ -287,19 +448,7 @@ fun StatsScreen(
                 }
                 Switch(
                     checked = s.parentLockEnabled,
-                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(parentLockEnabled = enabled) } }
-                )
-            }
-
-            // 家长空间口算门禁
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("家长空间口算门禁", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text("进入家长空间前需完成一道乘法口算，防孩子误删", fontSize = 11.sp, color = PoetryColors.Ink3)
-                }
-                Switch(
-                    checked = s.parentGateEnabled,
-                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(parentGateEnabled = enabled) } }
+                    onCheckedChange = { enabled -> onUpdateSyncedSettings { it.copy(parentLockEnabled = enabled) } }
                 )
             }
 
@@ -311,7 +460,7 @@ fun StatsScreen(
                 }
                 Switch(
                     checked = s.ttsSpeed <= 0.9f,
-                    onCheckedChange = { slow -> onUpdateSettings { it.copy(ttsSpeed = if (slow) 0.82f else 1.0f) } }
+                    onCheckedChange = { slow -> onUpdateSyncedSettings { it.copy(ttsSpeed = if (slow) 0.82f else 1.0f) } }
                 )
             }
 
@@ -357,7 +506,7 @@ fun StatsScreen(
                     ) {
                         if (hasUnsavedUrl) {
                             OutlinedButton(
-                                onClick = { onUpdateSettings { it.copy(serverBaseUrl = trimmedUrl) } },
+                                onClick = { onUpdateServerBaseUrl(trimmedUrl) },
                                 enabled = isUrlValid
                             ) {
                                 Text("保存地址", fontSize = 12.sp)
@@ -367,7 +516,7 @@ fun StatsScreen(
                             TextButton(
                                 onClick = {
                                     serverUrlInput = BuildConfig.DEFAULT_SERVER_BASE_URL
-                                    onUpdateSettings { it.copy(serverBaseUrl = BuildConfig.DEFAULT_SERVER_BASE_URL) }
+                                    onUpdateServerBaseUrl(BuildConfig.DEFAULT_SERVER_BASE_URL)
                                 }
                             ) {
                                 Text("恢复默认", fontSize = 12.sp, color = PoetryColors.PrimaryDark)

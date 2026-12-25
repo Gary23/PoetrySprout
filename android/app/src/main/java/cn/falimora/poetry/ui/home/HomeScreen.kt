@@ -46,6 +46,7 @@ import cn.falimora.poetry.ui.TodayHomeState
 import cn.falimora.poetry.ui.TodayScrollCompletionKind
 import cn.falimora.poetry.ui.TodayScrollItem
 import cn.falimora.poetry.ui.TodayTaskKind
+import cn.falimora.poetry.ui.components.ChildAvatar
 import cn.falimora.poetry.ui.components.GrowthRankUi
 import cn.falimora.poetry.ui.components.NezhaFlameIcon
 import cn.falimora.poetry.ui.components.NezhaPoemCard
@@ -133,14 +134,24 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    Text(
-                        text = "${settings.childNickname}，今天也一起背诗吧",
-                        fontFamily = FontFamily.Serif,
-                        fontSize = if (screenHeightDp < 600) 20.sp else 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PoetryColors.SeaTextPrimary,
-                        maxLines = 1
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ChildAvatar(
+                            avatarLocalPath = settings.avatarLocalPath,
+                            nickname = settings.childNickname,
+                            size = if (screenHeightDp < 600) 40.dp else 46.dp
+                        )
+                        Text(
+                            text = "${settings.childNickname}，今天也一起背诗吧",
+                            fontFamily = FontFamily.Serif,
+                            fontSize = if (screenHeightDp < 600) 20.sp else 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PoetryColors.SeaTextPrimary,
+                            maxLines = 1
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(3.dp))
 

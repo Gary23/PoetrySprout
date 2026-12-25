@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { generateRefreshToken, hashToken } from '../plugins/auth.js';
+import { ValidationError, normalizeNickname } from '../domain/validators.js';
 
 const REFRESH_TTL_DAYS = 30;
 
@@ -31,6 +32,18 @@ export async function authRoutes(app) {
       return reply.code(409).send({ error: 'EMAIL_EXISTS', message: '该邮箱已注册' });
     }
 
+    let resolvedNickname = '小诗童';
+    if (childNickname !== undefined && childNickname !== null) {
+      try {
+        resolvedNickname = normalizeNickname(childNickname);
+      } catch (err) {
+        if (err instanceof ValidationError) {
+          return reply.code(err.statusCode).send({ error: err.error, message: err.message });
+        }
+        throw err;
+      }
+    }
+
     const passwordHash = await bcrypt.hash(String(password), 10);
     const user = await app.prisma.user.create({
       data: {
@@ -40,7 +53,7 @@ export async function authRoutes(app) {
         settings: { create: {} },
         profiles: {
           create: {
-            nickname: childNickname || '小诗童',
+            nickname: resolvedNickname,
             grade: '低年级',
           },
         },

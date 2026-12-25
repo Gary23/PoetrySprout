@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,6 +81,8 @@ fun LibraryScreen(
     settings: AppSettingsEntity,
     forecast7Days: List<ForecastDay> = emptyList(),
     leechPoems: List<PoemEntity> = emptyList(),
+    focusPoemId: String? = null,
+    onConsumedFocusPoem: () -> Unit = {},
     onOpenRecite: (String) -> Unit,
     onUndoLast: (String) -> Unit,
     onTogglePause: (String) -> Unit,
@@ -90,6 +93,16 @@ fun LibraryScreen(
     var selectedId by remember { mutableStateOf(poems.firstOrNull()?.id) }
     var rightPaneMode by remember { mutableStateOf(0) } // 0 = 单诗记忆曲线, 1 = 7天负荷与难诗榜
     var pendingDeletePoem by remember { mutableStateOf<PoemEntity?>(null) }
+
+    LaunchedEffect(focusPoemId) {
+        if (!focusPoemId.isNullOrBlank()) {
+            filter = "ALL"
+            search = ""
+            selectedId = focusPoemId
+            rightPaneMode = 0
+            onConsumedFocusPoem()
+        }
+    }
 
     val filtered = remember(poems, filter, search) {
         val kw = search.trim().lowercase()

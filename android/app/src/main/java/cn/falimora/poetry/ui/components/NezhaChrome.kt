@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SupervisorAccount
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -153,7 +153,7 @@ fun NezhaTopNavBar(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = pendingCount.toString(),
+                                        text = if (pendingCount > 99) "99+" else pendingCount.toString(),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = PoetryColors.CtaText
@@ -245,10 +245,10 @@ fun NezhaTopNavBar(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Lock,
+                        imageVector = Icons.Rounded.SupervisorAccount,
                         contentDescription = "家长",
                         tint = if (parentSelected) PoetryColors.GoldLight else PoetryColors.SeaTextSecondary,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = "家长",

@@ -5,9 +5,7 @@ import cn.falimora.poetry.core.algorithm.PoemStatus
 import cn.falimora.poetry.data.local.PoemEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.random.Random
 
 class ReciteFlowReducerTest {
 
@@ -120,13 +118,33 @@ class ReciteFlowReducerTest {
     }
 
     @Test
-    fun `ParentMathChallenge generates operands within 12 to 19 x 4 to 9`() {
-        val rng = Random(42)
-        repeat(100) {
-            val c = ParentMathChallenge.generate(rng)
-            assertTrue(c.left in 12..19)
-            assertTrue(c.right in 4..9)
-            assertEquals(c.left * c.right, c.answer)
-        }
+    fun `multi-learning challenge queue advances sequentially across all unrecited poems`() {
+        val l1 = poem("L1", PoemStatus.LEARNING)
+        val l2 = poem("L2", PoemStatus.LEARNING)
+        val l3 = poem("L3", PoemStatus.LEARNING)
+        val tier = cn.falimora.poetry.core.algorithm.PoetryScheduler.deriveGrowthTier(l1.toScheduleState())
+        val queue = listOf(
+            TodayTaskItem(l1, TodayTaskKind.LEARNING, tier),
+            TodayTaskItem(l2, TodayTaskKind.LEARNING, tier),
+            TodayTaskItem(l3, TodayTaskKind.LEARNING, tier)
+        )
+        val uiState = PoetryUiState(
+            poems = listOf(l1, l2, l3),
+            todayQueue = queue,
+            todayPendingTasks = queue
+        )
+        val route = ReciteRoute(
+            poemId = "L1",
+            originTab = AppTab.HOME,
+            queueMode = ReciteQueueMode.TODAY_CHALLENGE,
+            challengePoemIds = listOf("L1", "L2", "L3"),
+            completedInRunIds = setOf("L1")
+        )
+        val effective = ReciteFlowReducer.resolveEffectiveChallengeIds(route, uiState)
+        assertEquals(listOf("L1", "L2", "L3"), effective)
+        assertEquals(
+            "L2",
+            ReciteFlowReducer.resolveNextPendingPoemId("L1", effective, setOf("L1"), setOf("L1", "L2", "L3"))
+        )
     }
 }

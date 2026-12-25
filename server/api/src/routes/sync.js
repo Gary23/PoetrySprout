@@ -1,10 +1,24 @@
 import { DEFAULT_ALGO_CONFIG } from '../domain/scheduler.js';
 import { applyPoemEventWithReplay, awardStarsAndStreak, sortEventsAsc } from '../domain/reviewService.js';
+import {
+  ValidationError,
+  clampClientTimestamp,
+  normalizeNickname,
+  sanitizeSettingsPayload,
+  shouldAcceptClientMutation,
+} from '../domain/validators.js';
 
 export async function syncRoutes(app) {
-  // 离线增量推送：强校验 schemaVersion === 2 + 古诗 upsert + 事件流幂等重放
+  // 离线增量推送：强校验 schemaVersion === 2 + 可选设置/资料 LWW 合并 + 古诗 upsert + 事件流幂等重放
   app.post('/api/v1/sync/push', { preHandler: [app.authenticate] }, async (request, reply) => {
-    const { schemaVersion, profileId, poems = [], reviewEvents = [] } = request.body || {};
+    const {
+      schemaVersion,
+      profileId,
+      settings: incomingSettings,
+      profile: incomingProfile,
+      poems = [],
+      reviewEvents = [],
+    } = request.body || {};
 
     if (schemaVersion !== 2) {
       return reply.code(409).send({
@@ -18,7 +32,113 @@ export async function syncRoutes(app) {
     });
     if (!profile) return reply.code(404).send({ error: 'PROFILE_NOT_FOUND' });
 
-    const setting = await app.prisma.userSetting.findUnique({ where: { userId: request.user.sub } });
+    // 前置校验 settings 与 profile（先校验后写库，防止局部成功）
+    let sanitizedSettings = null;
+    let normalizedNickname = null;
+    try {
+      if (incomingSettings && typeof incomingSettings === 'object') {
+        sanitizedSettings = sanitizeSettingsPayload(incomingSettings);
+      }
+      if (incomingProfile && typeof incomingProfile === 'object' && incomingProfile.nickname !== undefined) {
+        normalizedNickname = normalizeNickname(incomingProfile.nickname);
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return reply.code(err.statusCode).send({ error: err.error, message: err.message });
+      }
+      throw err;
+    }
+
+    const nowMs = Date.now();
+    let setting = await app.prisma.userSetting.findUnique({ where: { userId: request.user.sub } });
+    let settingsResult = null;
+    if (sanitizedSettings) {
+      const baseRevision = Number.isInteger(incomingSettings.baseRevision) ? incomingSettings.baseRevision : -1;
+      const clientUpdatedAtMs = clampClientTimestamp(incomingSettings.clientUpdatedAt, nowMs);
+      const serverRevision = setting?.revision ?? 0;
+      const serverCompareMs = setting?.clientUpdatedAt?.getTime() ?? setting?.updatedAt?.getTime() ?? 0;
+
+      if (
+        shouldAcceptClientMutation({
+          serverExists: Boolean(setting),
+          serverRevision,
+          serverCompareMs,
+          baseRevision,
+          clientUpdatedAtMs,
+        })
+      ) {
+        const nextRev = serverRevision + 1;
+        const clientUpdatedAtDate = new Date(clientUpdatedAtMs);
+        setting = await app.prisma.userSetting.upsert({
+          where: { userId: request.user.sub },
+          create: {
+            userId: request.user.sub,
+            ...sanitizedSettings,
+            revision: 1,
+            clientUpdatedAt: clientUpdatedAtDate,
+          },
+          update: {
+            ...sanitizedSettings,
+            revision: nextRev,
+            clientUpdatedAt: clientUpdatedAtDate,
+          },
+        });
+        settingsResult = {
+          applied: true,
+          reason: 'APPLIED',
+          revision: setting.revision,
+          updatedAt: (setting.clientUpdatedAt ?? setting.updatedAt ?? clientUpdatedAtDate).toISOString(),
+        };
+      } else {
+        settingsResult = {
+          applied: false,
+          reason: 'CONFLICT_SERVER_NEWER',
+          revision: setting.revision,
+          updatedAt: (setting.clientUpdatedAt ?? setting.updatedAt)?.toISOString() ?? null,
+        };
+      }
+    }
+
+    let profileResult = null;
+    if (normalizedNickname !== null) {
+      const baseRevision = Number.isInteger(incomingProfile.baseRevision) ? incomingProfile.baseRevision : -1;
+      const clientUpdatedAtMs = clampClientTimestamp(incomingProfile.clientUpdatedAt, nowMs);
+      const serverRevision = profile.profileRevision ?? 0;
+      const serverCompareMs = profile.profileClientUpdatedAt?.getTime() ?? 0;
+
+      if (
+        shouldAcceptClientMutation({
+          serverExists: true,
+          serverRevision,
+          serverCompareMs,
+          baseRevision,
+          clientUpdatedAtMs,
+        })
+      ) {
+        const updatedProfile = await app.prisma.childProfile.update({
+          where: { id: profile.id },
+          data: {
+            nickname: normalizedNickname,
+            profileRevision: serverRevision + 1,
+            profileClientUpdatedAt: new Date(clientUpdatedAtMs),
+          },
+        });
+        profileResult = {
+          applied: true,
+          reason: 'APPLIED',
+          revision: updatedProfile.profileRevision,
+          updatedAt: updatedProfile.profileClientUpdatedAt?.toISOString() ?? null,
+        };
+      } else {
+        profileResult = {
+          applied: false,
+          reason: 'CONFLICT_SERVER_NEWER',
+          revision: serverRevision,
+          updatedAt: profile.profileClientUpdatedAt?.toISOString() ?? null,
+        };
+      }
+    }
+
     const cfg = {
       dayCutoffHour: setting?.dayCutoffHour ?? DEFAULT_ALGO_CONFIG.dayCutoffHour,
       targetRetention: setting?.targetRetention ?? DEFAULT_ALGO_CONFIG.targetRetention,
@@ -164,6 +284,8 @@ export async function syncRoutes(app) {
       appliedPoemsCount: appliedPoems.length,
       appliedEventsCount: appliedEventIds.length,
       skippedEventsCount: skippedEventIds.length,
+      ...(settingsResult ? { settingsResult } : {}),
+      ...(profileResult ? { profileResult } : {}),
     };
   });
 

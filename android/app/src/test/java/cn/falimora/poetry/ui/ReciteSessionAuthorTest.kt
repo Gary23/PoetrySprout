@@ -16,6 +16,21 @@ class ReciteSessionAuthorTest {
     }
 
     @Test
+    fun nonBlindModesShowAuthorWithoutIncreasingPeekCount() {
+        val fresh = ReciteSessionState(poemId = "p1")
+        for (mode in listOf(AssistMode.FULL, AssistMode.FIRST_CHAR, AssistMode.CLOZE)) {
+            val switched = fresh.changeAssistMode(mode)
+            assertTrue("mode $mode should show author", switched.isAuthorVisible)
+            assertEquals(0, switched.peekCount)
+            assertFalse(switched.didRevealAuthor)
+            // 切回遮住背时恢复遮挡且不增加偷看次数
+            val backToBlind = switched.changeAssistMode(AssistMode.BLIND)
+            assertFalse(backToBlind.isAuthorVisible)
+            assertEquals(0, backToBlind.peekCount)
+        }
+    }
+
+    @Test
     fun maskingAuthorAgainDoesNotEraseTheHint() {
         val revealed = ReciteSessionState(revealedChars = setOf(0 to 1)).revealAuthor()
         assertTrue(revealed.isAuthorVisible)

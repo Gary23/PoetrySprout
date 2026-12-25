@@ -1,6 +1,7 @@
 package cn.falimora.poetry.data.repository
 
 import android.content.Context
+import android.net.Uri
 import androidx.room.withTransaction
 import cn.falimora.poetry.core.algorithm.ActiveSubPhase
 import cn.falimora.poetry.core.algorithm.AlgoConfig
@@ -14,11 +15,14 @@ import cn.falimora.poetry.core.algorithm.ScheduleState
 import cn.falimora.poetry.core.pinyin.PinyinHelper
 import cn.falimora.poetry.data.local.AppDatabase
 import cn.falimora.poetry.data.local.AppSettingsEntity
+import cn.falimora.poetry.data.local.ChildAvatarStorage
 import cn.falimora.poetry.data.local.IndexedPresetPoem
+import cn.falimora.poetry.data.local.NicknameValidation
 import cn.falimora.poetry.data.local.PoemEntity
 import cn.falimora.poetry.data.local.PresetCatalogLoader
 import cn.falimora.poetry.data.local.PresetPoem
 import cn.falimora.poetry.data.local.ReviewLogEntity
+import cn.falimora.poetry.data.local.SavedAvatar
 import cn.falimora.poetry.data.remote.AuthResult
 import cn.falimora.poetry.data.remote.CloudSyncClient
 import cn.falimora.poetry.data.remote.SyncResult
@@ -27,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 class PoetryRepository(context: Context) {
@@ -36,7 +41,29 @@ class PoetryRepository(context: Context) {
     private val logDao = db.reviewLogDao()
     private val settingsDao = db.appSettingsDao()
     private val cloudClient = CloudSyncClient(appContext)
+    private val avatarStorage = ChildAvatarStorage(appContext)
     private val gson = Gson()
+
+    private val localStore = object : SyncLocalStore {
+        override suspend fun getSettings(): AppSettingsEntity = settingsDao.getSettings() ?: AppSettingsEntity()
+        override suspend fun saveSettings(settings: AppSettingsEntity) = settingsDao.save(settings)
+        override suspend fun getAllActivePoems(): List<PoemEntity> = poemDao.getAllActivePoems()
+        override suspend fun getUnsyncedLogs(): List<ReviewLogEntity> = logDao.getUnsyncedLogs()
+        override suspend fun markLogsSynced(clientEventIds: List<String>) = logDao.markSynced(clientEventIds)
+        override suspend fun getPendingPoemIds(): List<String> = logDao.getPendingPoemIds()
+        override suspend fun upsertPoems(poems: List<PoemEntity>) = poemDao.upsertAll(poems)
+        override suspend fun getAllClientEventIds(): List<String> = logDao.getAllClientEventIds()
+        override suspend fun upsertLogs(logs: List<ReviewLogEntity>) = logDao.upsertAll(logs)
+        override suspend fun markLogReverted(clientEventId: String, revertedAtMs: Long) =
+            logDao.markRevertedByClientEventId(clientEventId, revertedAtMs)
+        override suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction { block() }
+    }
+
+    private val syncEngine = PoetrySyncEngine(
+        store = localStore,
+        cloudClient = cloudClient,
+        avatarStorage = avatarStorage
+    )
 
     suspend fun loadPresetCatalog(): List<IndexedPresetPoem> = withContext(Dispatchers.IO) {
         PresetCatalogLoader.loadIndexed(appContext).also { list ->
@@ -60,6 +87,24 @@ class PoetryRepository(context: Context) {
         val current = getSettings()
         settingsDao.save(transform(current))
     }
+
+    suspend fun updateSyncedSettings(transform: (AppSettingsEntity) -> AppSettingsEntity) =
+        syncEngine.updateSyncedSettings(transform)
+
+    suspend fun updateChildNickname(rawNickname: String): NicknameValidation =
+        syncEngine.updateChildNickname(rawNickname)
+
+    suspend fun updateChildAvatarFromUri(uri: Uri): Result<SavedAvatar> {
+        val saved = avatarStorage.saveFromPickedUri(uri)
+        saved.onSuccess { syncEngine.applySavedAvatar(it) }
+        return saved
+    }
+
+    suspend fun resetChildAvatarToDefault() = syncEngine.resetChildAvatarToDefault()
+
+    suspend fun updateServerBaseUrl(url: String) = syncEngine.updateServerBaseUrl(url)
+
+    fun resolveAvatarFile(relativePath: String?): File? = avatarStorage.resolveFile(relativePath)
 
     private suspend fun getAlgoConfig(): AlgoConfig {
         val s = getSettings()
@@ -406,7 +451,7 @@ class PoetryRepository(context: Context) {
     // 云端认证与同步
     fun getLoggedInEmail(): String? = cloudClient.getLoggedInEmail()
     fun isCloudLoggedIn(): Boolean = cloudClient.isLoggedIn()
-    fun logoutCloud() = cloudClient.logout()
+    suspend fun logoutCloud() = syncEngine.logoutCloud()
 
     suspend fun loginOrRegisterCloud(email: String, password: String, register: Boolean): AuthResult {
         val s = getSettings()
@@ -414,73 +459,5 @@ class PoetryRepository(context: Context) {
     }
 
     /** 先推后拉双端同步闭环 */
-    suspend fun syncNow(): SyncResult {
-        val s = getSettings()
-        val poems = poemDao.getAllActivePoems()
-        val unsynced = logDao.getUnsyncedLogs()
-        val pushRes = cloudClient.pushSync(s.serverBaseUrl, poems, unsynced)
-        if (!pushRes.ok) return pushRes
-
-        if (unsynced.isNotEmpty()) {
-            logDao.markSynced(unsynced.map { it.clientEventId })
-        }
-
-        val pullRes = cloudClient.pullSync(s.serverBaseUrl, s.lastSyncAtMs)
-        if (!pullRes.ok) {
-            return SyncResult(
-                ok = true,
-                message = "已推送 ${pushRes.pushedEvents} 条记录（拉取暂未完成：${pullRes.message}）",
-                pushedPoems = pushRes.pushedPoems,
-                pushedEvents = pushRes.pushedEvents
-            )
-        }
-
-        val pulledPoemsCount = db.withTransaction {
-            val pendingPoemIds = logDao.getPendingPoemIds().toSet()
-            val toUpsert = pullRes.poems.filter { it.id !in pendingPoemIds }
-            if (toUpsert.isNotEmpty()) {
-                poemDao.upsertAll(toUpsert)
-            }
-            if (pullRes.reviewLogs.isNotEmpty()) {
-                val existingEventIds = logDao.getAllClientEventIds().toSet()
-                val newLogs = pullRes.reviewLogs.filter { it.clientEventId !in existingEventIds }
-                if (newLogs.isNotEmpty()) {
-                    logDao.upsertAll(newLogs)
-                }
-                for (remoteLog in pullRes.reviewLogs) {
-                    if (remoteLog.clientEventId in existingEventIds && remoteLog.revertedAtMs != null) {
-                        logDao.markRevertedByClientEventId(remoteLog.clientEventId, remoteLog.revertedAtMs)
-                    }
-                }
-            }
-
-            val latestSettings = getSettings()
-            val ps = pullRes.settings
-            settingsDao.save(
-                latestSettings.copy(
-                    totalStars = pullRes.totalStars ?: latestSettings.totalStars,
-                    streakDays = pullRes.streakDays ?: latestSettings.streakDays,
-                    lastActiveYmd = pullRes.lastActiveOn ?: latestSettings.lastActiveYmd,
-                    dailyReviewCap = ps?.dailyReviewCap ?: latestSettings.dailyReviewCap,
-                    dayCutoffHour = ps?.dayCutoffHour ?: latestSettings.dayCutoffHour,
-                    targetRetention = ps?.targetRetention ?: latestSettings.targetRetention,
-                    maxIntervalDays = ps?.maxIntervalDays ?: latestSettings.maxIntervalDays,
-                    showPinyinByDefault = ps?.showPinyinByDefault ?: latestSettings.showPinyinByDefault,
-                    parentLockEnabled = ps?.parentLockEnabled ?: latestSettings.parentLockEnabled,
-                    ttsSpeed = ps?.ttsSpeed ?: latestSettings.ttsSpeed,
-                    lastSyncAtMs = pullRes.serverTimeMs ?: System.currentTimeMillis()
-                )
-            )
-            toUpsert.size
-        }
-
-        return SyncResult(
-            ok = true,
-            message = "同步完成：推送 ${pushRes.pushedEvents} 条，拉取 $pulledPoemsCount 首诗",
-            pushedPoems = pushRes.pushedPoems,
-            pushedEvents = pushRes.pushedEvents,
-            pulledPoems = pulledPoemsCount,
-            pulledLogs = pullRes.reviewLogs.size
-        )
-    }
+    suspend fun syncNow(): SyncResult = syncEngine.syncNow()
 }

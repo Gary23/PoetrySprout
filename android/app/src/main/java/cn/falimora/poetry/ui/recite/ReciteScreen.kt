@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -293,22 +294,41 @@ fun ReciteScreen(
                             fontWeight = FontWeight.Bold,
                             color = PoetryColors.GoldLight
                         )
-                        effectiveIds.forEach { id ->
-                            val isCurrent = id == poem.id
-                            val isDone = id in route.completedInRunIds
+                        if (effectiveIds.size <= 10) {
+                            effectiveIds.forEach { id ->
+                                val isCurrent = id == poem.id
+                                val isDone = id in route.completedInRunIds
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isCurrent) 10.dp else 7.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isCurrent -> PoetryColors.GoldWarm
+                                                isDone -> PoetryColors.Success
+                                                else -> Color.White.copy(alpha = 0.28f)
+                                            }
+                                        )
+                                        .clickable(enabled = !isCurrent) { onSwitchPoem(id) }
+                                )
+                            }
+                        } else {
+                            val progress = ((curIdx + 1).toFloat() / effectiveIds.size).coerceIn(0f, 1f)
                             Box(
                                 modifier = Modifier
-                                    .size(if (isCurrent) 10.dp else 7.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isCurrent -> PoetryColors.GoldWarm
-                                            isDone -> PoetryColors.Success
-                                            else -> Color.White.copy(alpha = 0.28f)
-                                        }
-                                    )
-                                    .clickable(enabled = !isCurrent) { onSwitchPoem(id) }
-                            )
+                                    .width(64.dp)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(Color.White.copy(alpha = 0.22f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(progress)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(PoetryColors.GoldWarm)
+                                )
+                            }
                         }
                     }
 

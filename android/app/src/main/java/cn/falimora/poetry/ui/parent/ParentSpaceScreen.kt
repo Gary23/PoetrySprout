@@ -1,8 +1,9 @@
 package cn.falimora.poetry.ui.parent
 
+import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -28,6 +30,7 @@ import cn.falimora.poetry.ui.ParentSubTab
 import cn.falimora.poetry.ui.PoetryUiState
 import cn.falimora.poetry.ui.editor.EditorScreen
 import cn.falimora.poetry.ui.library.LibraryScreen
+import cn.falimora.poetry.ui.schedule.FutureScheduleScreen
 import cn.falimora.poetry.ui.stats.StatsScreen
 import cn.falimora.poetry.ui.theme.PoetryColors
 
@@ -38,7 +41,10 @@ fun ParentSpaceScreen(
     presets: List<IndexedPresetPoem>,
     cloudEmail: String?,
     syncing: Boolean,
+    archiveFocusPoemId: String? = null,
     onSelectSubTab: (ParentSubTab) -> Unit,
+    onOpenArchiveForPoem: (String) -> Unit = {},
+    onConsumedArchiveFocusPoem: () -> Unit = {},
     onLockAndExit: () -> Unit,
     onImportPreset: (PresetPoem, Boolean) -> Unit,
     onSaveCustom: (String, String?, String?, List<String>, List<List<String>>, String?, List<String>, Boolean) -> Unit,
@@ -46,7 +52,11 @@ fun ParentSpaceScreen(
     onUndoLast: (String) -> Unit,
     onTogglePause: (String) -> Unit,
     onDelete: (String) -> Unit,
-    onUpdateSettings: ((AppSettingsEntity) -> AppSettingsEntity) -> Unit,
+    onUpdateSyncedSettings: ((AppSettingsEntity) -> AppSettingsEntity) -> Unit,
+    onUpdateChildNickname: (String) -> Unit,
+    onPickAvatarUri: (Uri) -> Unit,
+    onResetAvatar: () -> Unit,
+    onUpdateServerBaseUrl: (String) -> Unit,
     onCloudLogin: (String, String, Boolean, String?) -> Unit,
     onCloudLogout: () -> Unit,
     onSyncNow: (String?) -> Unit
@@ -62,6 +72,8 @@ fun ParentSpaceScreen(
         ) {
             Row(
                 modifier = Modifier
+                    .weight(1f, fill = false)
+                    .horizontalScroll(rememberScrollState())
                     .clip(RoundedCornerShape(99.dp))
                     .background(PoetryColors.ParentSubNavBg)
                     .padding(4.dp),
@@ -113,6 +125,16 @@ fun ParentSpaceScreen(
                     )
                 }
 
+                ParentSubTab.SCHEDULE -> {
+                    FutureScheduleScreen(
+                        uiState = uiState,
+                        onGoEditor = { onSelectSubTab(ParentSubTab.EDITOR) },
+                        onOpenRecite = onOpenRecite,
+                        onOpenArchive = onOpenArchiveForPoem,
+                        onTogglePause = onTogglePause
+                    )
+                }
+
                 ParentSubTab.ARCHIVE -> {
                     LibraryScreen(
                         poems = uiState.poems,
@@ -120,6 +142,8 @@ fun ParentSpaceScreen(
                         settings = uiState.settings,
                         forecast7Days = uiState.forecast7Days,
                         leechPoems = uiState.leechPoems,
+                        focusPoemId = archiveFocusPoemId,
+                        onConsumedFocusPoem = onConsumedArchiveFocusPoem,
                         onOpenRecite = onOpenRecite,
                         onUndoLast = onUndoLast,
                         onTogglePause = onTogglePause,
@@ -132,7 +156,11 @@ fun ParentSpaceScreen(
                         uiState = uiState,
                         cloudEmail = cloudEmail,
                         syncing = syncing,
-                        onUpdateSettings = onUpdateSettings,
+                        onUpdateSyncedSettings = onUpdateSyncedSettings,
+                        onUpdateChildNickname = onUpdateChildNickname,
+                        onPickAvatarUri = onPickAvatarUri,
+                        onResetAvatar = onResetAvatar,
+                        onUpdateServerBaseUrl = onUpdateServerBaseUrl,
                         onCloudLogin = onCloudLogin,
                         onCloudLogout = onCloudLogout,
                         onSyncNow = onSyncNow

@@ -132,7 +132,7 @@ class UiStateComputationTest {
     }
 
     @Test
-    fun `todayQueue orders rescue then review then single primary learning poem (Option A)`() {
+    fun `todayQueue orders rescue then review then all non-paused learning poems`() {
         val now = ms(2026, 12, 22, 10, 0)
         val duePast = ms(2026, 12, 21, 7, 0)
         val pRescue = poem("p_r", "静夜思", status = PoemStatus.ACTIVE).copy(
@@ -145,67 +145,82 @@ class UiStateComputationTest {
         )
         val pLearn1 = poem("p_l1", "咏鹅", status = PoemStatus.LEARNING, startedAtMs = 1000L)
         val pLearn2 = poem("p_l2", "画", status = PoemStatus.LEARNING, startedAtMs = 2000L)
+        val pPaused = poem("p_paused", "悯农", status = PoemStatus.PAUSED, startedAtMs = 500L)
 
         val state = computeUiState(
-            poems = listOf(pReview, pLearn2, pRescue, pLearn1),
+            poems = listOf(pReview, pLearn2, pRescue, pLearn1, pPaused),
             logs = emptyList(),
-            settings = AppSettingsEntity(),
+            settings = AppSettingsEntity(dailyReviewCap = 3),
             now = now,
             zone = zone
         )
 
-        assertEquals(listOf("p_r", "p_v", "p_l1"), state.todayQueue.map { it.poem.id })
+        assertEquals(listOf("p_r", "p_v", "p_l1", "p_l2"), state.todayQueue.map { it.poem.id })
         assertEquals(
-            listOf(TodayTaskKind.RESCUE, TodayTaskKind.REVIEW, TodayTaskKind.LEARNING),
+            listOf(TodayTaskKind.RESCUE, TodayTaskKind.REVIEW, TodayTaskKind.LEARNING, TodayTaskKind.LEARNING),
             state.todayQueue.map { it.kind }
         )
-        assertEquals("📖", state.todayQueue.last().growthTier.icon)
         assertEquals(0, state.todayDoneCount)
-        assertEquals(3, state.todayTotalCount)
+        assertEquals(4, state.todayTotalCount)
 
-        // p_l1 首次背出转为 ACTIVE 后，p_l2 自动补位成为主学新诗
-        val pLearn1Graduated = pLearn1.copy(
+        // p_l1 首次背出转为 ACTIVE 后，p_l1 生成今日背出完成卡，p_l2 仍留在待背队列
+        val pLearn1Active = pLearn1.copy(
             status = PoemStatus.ACTIVE.name,
             subPhase = ActiveSubPhase.EARLY_1.name,
             nextDueAtMs = ms(2026, 12, 23, 7, 0)
         )
         val logs = listOf(log("l_first", "p_l1", ReviewRating.FIRST_RECITED, now))
         val stateAfter = computeUiState(
-            poems = listOf(pReview, pLearn2, pRescue, pLearn1Graduated),
+            poems = listOf(pReview, pLearn2, pRescue, pLearn1Active, pPaused),
             logs = logs,
-            settings = AppSettingsEntity(),
+            settings = AppSettingsEntity(dailyReviewCap = 3),
             now = now,
             zone = zone
         )
 
         assertEquals(listOf("p_r", "p_v", "p_l2"), stateAfter.todayQueue.map { it.poem.id })
-        assertEquals(0, stateAfter.todayDoneCount)
-        assertEquals(3, stateAfter.todayTotalCount)
+        assertEquals(1, stateAfter.todayTaskDoneCount)
+        assertEquals(4, stateAfter.todayTaskTotalCount)
+        assertEquals(TodayScrollCompletionKind.FIRST_RECITED_DONE, stateAfter.todayScrollItems.last().completionKind)
     }
 
     @Test
-    fun `todayDoneCount and todayTotalCount count only in-queue items (P1-2)`() {
-        val now = ms(2026, 12, 22, 10, 0)
+    fun `three learning poems with one read practice keep consistent pending, progress bar, and completion card`() {
+        val now = ms(2026, 12, 24, 10, 0)
         val pLearn1 = poem("p_l1", "咏鹅", status = PoemStatus.LEARNING, startedAtMs = 1000L)
         val pLearn2 = poem("p_l2", "画", status = PoemStatus.LEARNING, startedAtMs = 2000L)
+        val pLearn3 = poem("p_l3", "春晓", status = PoemStatus.LEARNING, startedAtMs = 3000L)
 
-        // 队列外新诗 p_l2 在诗芽园被熟读打卡，不应该撑大首页分母
-        val logs = listOf(
-            log("l_1", "p_l1", ReviewRating.READ_PRACTICE, now),
-            log("l_2", "p_l2", ReviewRating.READ_PRACTICE, now)
-        )
+        // 3 首初学诗中仅 p_l1 完成今日跟读打卡
+        val logs = listOf(log("l_1", "p_l1", ReviewRating.READ_PRACTICE, now))
         val state = computeUiState(
-            poems = listOf(pLearn1, pLearn2),
+            poems = listOf(pLearn1, pLearn2, pLearn3),
             logs = logs,
-            settings = AppSettingsEntity(),
+            settings = AppSettingsEntity(dailyReviewCap = 3),
             now = now,
             zone = zone
         )
 
-        assertEquals(listOf("p_l1"), state.todayQueue.map { it.poem.id })
-        assertEquals(0, state.todayPendingTasks.size)
-        assertEquals(1, state.todayDoneCount)
-        assertEquals(1, state.todayTotalCount)
+        assertEquals(listOf("p_l2", "p_l3"), state.todayPendingTasks.map { it.poem.id })
+        assertEquals(2, state.todayPendingTasks.size)
+        assertEquals(1, state.todayTaskDoneCount)
+        assertEquals(3, state.todayTaskTotalCount)
+        assertEquals(TodayHomeState.IN_PROGRESS, state.todayHomeState)
+        assertEquals(listOf("p_l2", "p_l3", "p_l1"), state.todayScrollItems.map { it.poem.id })
+        assertEquals(TodayScrollCompletionKind.READ_PRACTICE_DONE, state.todayScrollItems.last().completionKind)
+
+        // 次日逻辑切日后，仅跟读的 p_l1 因尚未首次背出，自动回到次日待背计划
+        val nextDayNow = ms(2026, 12, 25, 8, 0)
+        val nextDayState = computeUiState(
+            poems = listOf(pLearn1, pLearn2, pLearn3),
+            logs = logs,
+            settings = AppSettingsEntity(dayCutoffHour = 4),
+            now = nextDayNow,
+            zone = zone
+        )
+        assertEquals(listOf("p_l1", "p_l2", "p_l3"), nextDayState.todayPendingTasks.map { it.poem.id })
+        assertEquals(0, nextDayState.todayTaskDoneCount)
+        assertEquals(3, nextDayState.todayTaskTotalCount)
     }
 
     private fun dueSnapshotJson(
@@ -383,21 +398,22 @@ class UiStateComputationTest {
     }
 
     @Test
-    fun `learning read practice, first recited promotion, and skipping L1 for L2`() {
+    fun `learning read practice, first recited promotion, and independent L2 completion`() {
         val now = ms(2026, 12, 24, 10, 0)
         val l1 = poem("p_l1", "咏鹅", status = PoemStatus.LEARNING, startedAtMs = 1000L)
         val l2 = poem("p_l2", "画", status = PoemStatus.LEARNING, startedAtMs = 2000L)
 
-        // 1. 跳过 L1 直接背出 L2 -> 不计入完成卡（主学仍是 L1）
+        // 1. 直接先背出 L2 -> L2 独立生成完成卡，L1 仍留在待背队列 (1/2)
         val l2Active = l2.copy(status = PoemStatus.ACTIVE.name, nextDueAtMs = ms(2026, 12, 25, 7, 0))
-        val skipLog = listOf(log("l_skip", "p_l2", ReviewRating.FIRST_RECITED, now))
-        val skipState = computeUiState(listOf(l1, l2Active), skipLog, AppSettingsEntity(), now, zone)
-        assertEquals(TodayHomeState.IN_PROGRESS, skipState.todayHomeState)
-        assertEquals(0, skipState.todayTaskDoneCount)
-        assertEquals(1, skipState.todayTaskTotalCount)
-        assertEquals("p_l1", skipState.todayScrollItems.single().poem.id)
+        val l2Log = listOf(log("l_l2", "p_l2", ReviewRating.FIRST_RECITED, now))
+        val l2DoneState = computeUiState(listOf(l1, l2Active), l2Log, AppSettingsEntity(), now, zone)
+        assertEquals(TodayHomeState.IN_PROGRESS, l2DoneState.todayHomeState)
+        assertEquals(1, l2DoneState.todayTaskDoneCount)
+        assertEquals(2, l2DoneState.todayTaskTotalCount)
+        assertEquals(listOf("p_l1", "p_l2"), l2DoneState.todayScrollItems.map { it.poem.id })
+        assertEquals(TodayScrollCompletionKind.FIRST_RECITED_DONE, l2DoneState.todayScrollItems[1].completionKind)
 
-        // 2. 正常背出 L1 后 L2 补位 -> 1/2
+        // 2. 正常背出 L1 后 L2 待背 -> 1/2
         val l1Active = l1.copy(status = PoemStatus.ACTIVE.name, nextDueAtMs = ms(2026, 12, 25, 7, 0))
         val normalLog = listOf(log("l_ok", "p_l1", ReviewRating.FIRST_RECITED, now))
         val promoteState = computeUiState(listOf(l1Active, l2), normalLog, AppSettingsEntity(), now, zone)

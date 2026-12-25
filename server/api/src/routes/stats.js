@@ -1,4 +1,5 @@
 import { DEFAULT_ALGO_CONFIG, buildForecast, formatLocalYmd } from '../domain/scheduler.js';
+import { ValidationError, sanitizeSettingsPayload } from '../domain/validators.js';
 
 export async function statsRoutes(app) {
   app.get('/api/v1/stats/overview', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -67,35 +68,23 @@ export async function statsRoutes(app) {
 
   // 更新家长算法与显示设置
   app.patch('/api/v1/settings', { preHandler: [app.authenticate] }, async (request, reply) => {
-    const body = request.body || {};
-    const data = {};
-    if (typeof body.dailyReviewCap === 'number') {
-      data.dailyReviewCap = Math.min(15, Math.max(3, Math.round(body.dailyReviewCap)));
-    }
-    if (typeof body.dayCutoffHour === 'number') {
-      data.dayCutoffHour = Math.min(6, Math.max(0, Math.round(body.dayCutoffHour)));
-    }
-    if (body.targetRetention !== undefined) {
-      const tr = Number(body.targetRetention);
-      if (tr !== 0.9 && tr !== 0.93) {
-        return reply.code(400).send({
-          error: 'INVALID_TARGET_RETENTION',
-          message: 'targetRetention 仅支持 0.90（轻松模式）或 0.93（稳固模式）',
-        });
+    let data;
+    try {
+      data = sanitizeSettingsPayload(request.body || {});
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return reply.code(err.statusCode).send({ error: err.error, message: err.message });
       }
-      data.targetRetention = tr;
+      throw err;
     }
-    if (typeof body.maxIntervalDays === 'number') {
-      data.maxIntervalDays = Math.min(365, Math.max(60, Math.round(body.maxIntervalDays)));
-    }
-    if (typeof body.showPinyinByDefault === 'boolean') data.showPinyinByDefault = body.showPinyinByDefault;
-    if (typeof body.parentLockEnabled === 'boolean') data.parentLockEnabled = body.parentLockEnabled;
-    if (typeof body.ttsSpeed === 'number') data.ttsSpeed = Math.min(1.3, Math.max(0.5, body.ttsSpeed));
+    const existing = await app.prisma.userSetting.findUnique({ where: { userId: request.user.sub } });
+    const now = new Date();
+    const nextRevision = (existing?.revision ?? 0) + 1;
 
     return app.prisma.userSetting.upsert({
       where: { userId: request.user.sub },
-      create: { userId: request.user.sub, ...data },
-      update: data,
+      create: { userId: request.user.sub, ...data, revision: 1, clientUpdatedAt: now },
+      update: { ...data, revision: nextRevision, clientUpdatedAt: now },
     });
   });
 

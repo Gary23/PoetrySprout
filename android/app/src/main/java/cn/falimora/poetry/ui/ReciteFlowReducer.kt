@@ -4,7 +4,6 @@ import androidx.compose.runtime.Immutable
 import cn.falimora.poetry.core.algorithm.GrowthTier
 import cn.falimora.poetry.core.algorithm.PoemStatus
 import cn.falimora.poetry.data.local.PoemEntity
-import kotlin.random.Random
 
 enum class AppTab(val label: String) {
     HOME("今天背"),
@@ -15,6 +14,7 @@ enum class AppTab(val label: String) {
 
 enum class ParentSubTab(val label: String) {
     EDITOR("选诗与录诗"),
+    SCHEDULE("未来安排"),
     ARCHIVE("记忆曲线档案"),
     SETTINGS("规则与云同步")
 }
@@ -89,24 +89,6 @@ data class ReciteCompletionState(
     val headline: String,
     val subline: String
 )
-
-@Immutable
-data class ParentMathChallenge(
-    val left: Int,
-    val right: Int
-) {
-    val answer: Int get() = left * right
-    val expression: String get() = "$left × $right = ?"
-
-    companion object {
-        /** 12~19 × 4~9：超出低年级九九乘法表范围，防孩子心算绕过；家长 2 秒可算 */
-        fun generate(random: Random = Random.Default): ParentMathChallenge =
-            ParentMathChallenge(
-                left = random.nextInt(12, 20),
-                right = random.nextInt(4, 10)
-            )
-    }
-}
 
 object ReciteFlowReducer {
 

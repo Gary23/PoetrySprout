@@ -125,10 +125,28 @@ data class AppSettingsEntity(
     val maxIntervalDays: Int = 180,
     val showPinyinByDefault: Boolean = true,
     val parentLockEnabled: Boolean = false,
-    val parentGateEnabled: Boolean = true,
+    @Deprecated("已取消家长空间口算门禁，仅保留存量表结构兼容")
+    val parentGateEnabled: Boolean = false,
     val ttsSpeed: Float = 0.85f,
     val serverBaseUrl: String = BuildConfig.DEFAULT_SERVER_BASE_URL,
-    val lastSyncAtMs: Long? = null
+    val lastSyncAtMs: Long? = null,
+
+    // v5 新增：家长算法与显示设置双向同步追踪
+    val settingsDirty: Boolean = false,
+    val settingsUpdatedAtMs: Long = 0L,
+    val settingsBaseRevision: Int = 0,
+
+    // v5 新增：孩子昵称双向同步追踪
+    val profileDirty: Boolean = false,
+    val profileUpdatedAtMs: Long = 0L,
+    val profileBaseRevision: Int = 0,
+
+    // v5 新增：孩子本地头像与云端同步追踪
+    val avatarLocalPath: String? = null,
+    val avatarSha256: String? = null,
+    val avatarDirty: Boolean = false,
+    val avatarUpdatedAtMs: Long = 0L,
+    val avatarBaseRevision: Int = 0
 )
 
 class PoetryTypeConverters {

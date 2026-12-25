@@ -3,15 +3,23 @@ import assert from 'node:assert/strict';
 import { buildApp } from '../src/server.js';
 
 function createMockPrisma() {
-  const user = { id: 'user_1', email: 'parent@example.com' };
+  const users = [{ id: 'user_1', email: 'parent@example.com', passwordHash: 'hash', displayName: 'parent' }];
+  const user = users[0];
   const profile = {
     id: 'prof_1',
     userId: 'user_1',
     nickname: '小诗童',
+    profileRevision: 0,
+    profileClientUpdatedAt: null,
+    avatarSha256: null,
+    avatarMime: null,
+    avatarRevision: 0,
+    avatarUpdatedAt: null,
     totalStars: 0,
     streakDays: 0,
     lastActiveOn: null,
   };
+  let avatarRow = null;
   let setting = {
     id: 'set_1',
     userId: 'user_1',
@@ -22,6 +30,8 @@ function createMockPrisma() {
     showPinyinByDefault: true,
     parentLockEnabled: false,
     ttsSpeed: 0.85,
+    revision: 0,
+    clientUpdatedAt: null,
   };
   const poems = [
     {
@@ -75,6 +85,25 @@ function createMockPrisma() {
   }
 
   const prisma = {
+    user: {
+      findUnique: async ({ where }) =>
+        users.find((u) => (where.email ? u.email === where.email : u.id === where.id)) || null,
+      create: async ({ data }) => {
+        const created = {
+          id: `user_${users.length + 1}`,
+          email: data.email,
+          passwordHash: data.passwordHash,
+          displayName: data.displayName,
+          profiles: [{ id: `prof_${users.length + 1}`, nickname: data.profiles.create.nickname }],
+          settings: { ...setting, id: `set_${users.length + 1}` },
+        };
+        users.push(created);
+        return created;
+      },
+    },
+    refreshToken: {
+      create: async ({ data }) => ({ id: 'rt_1', ...data }),
+    },
     childProfile: {
       findFirst: async ({ where }) => (where.userId === user.id ? profile : null),
       findUnique: async ({ where }) => (where.id === profile.id ? profile : null),
@@ -83,10 +112,32 @@ function createMockPrisma() {
         return profile;
       },
     },
+    childProfileAvatar: {
+      findUnique: async ({ where }) => (avatarRow && avatarRow.profileId === where.profileId ? avatarRow : null),
+      upsert: async ({ where, create, update }) => {
+        if (avatarRow && avatarRow.profileId === where.profileId) {
+          avatarRow = { ...avatarRow, ...update, updatedAt: new Date() };
+        } else {
+          avatarRow = { ...create, updatedAt: new Date() };
+        }
+        return avatarRow;
+      },
+      deleteMany: async ({ where }) => {
+        if (avatarRow && avatarRow.profileId === where.profileId) {
+          avatarRow = null;
+          return { count: 1 };
+        }
+        return { count: 0 };
+      },
+    },
     userSetting: {
       findUnique: async ({ where }) => (where.userId === user.id ? setting : null),
-      upsert: async ({ update }) => {
-        setting = { ...setting, ...update };
+      upsert: async ({ create, update }) => {
+        if (!setting) {
+          setting = { id: 'set_1', revision: 0, clientUpdatedAt: null, ...create };
+        } else {
+          setting = { ...setting, ...update };
+        }
         return setting;
       },
     },
@@ -355,4 +406,285 @@ test('API 与 Sync 集成测试：read-practice -> first-recite -> review(补录
   assert.equal(poem2After.subPhase, 'EARLY_2');
 
   await app.close();
+});
+
+test('设置/昵称双向同步、越界校验、头像上传下载删除与 JWT_SECRET 守卫', async () => {
+  const { prisma } = createMockPrisma();
+  const app = await buildApp({ prisma, logger: false });
+  const token = app.jwt.sign({ sub: 'user_1', email: 'parent@example.com' });
+  const otherToken = app.jwt.sign({ sub: 'user_other', email: 'other@example.com' });
+  const authHeader = { authorization: `Bearer ${token}` };
+
+  // 1. sync/push 携带 settings & profile 快进更新并被 sync/pull 回显
+  const now = Date.now();
+  const t1 = new Date(now - 600_000).toISOString();
+  const tOlder = new Date(now - 1_200_000).toISOString();
+  const tNewer = new Date(now - 300_000).toISOString();
+  const tAvatar1 = new Date(now - 400_000).toISOString();
+  const tAvatarOlder = new Date(now - 800_000).toISOString();
+  const tAvatarDel = new Date(now - 100_000).toISOString();
+  const pushCfgRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/sync/push',
+    headers: authHeader,
+    payload: {
+      schemaVersion: 2,
+      settings: {
+        baseRevision: 0,
+        clientUpdatedAt: t1,
+        dailyReviewCap: 9,
+        targetRetention: 0.9,
+        showPinyinByDefault: false,
+        parentLockEnabled: true,
+        ttsSpeed: 0.8,
+      },
+      profile: {
+        baseRevision: 0,
+        clientUpdatedAt: t1,
+        nickname: '小哪吒',
+      },
+    },
+  });
+  assert.equal(pushCfgRes.statusCode, 200);
+  assert.equal(pushCfgRes.json().settingsResult.applied, true);
+  assert.equal(pushCfgRes.json().settingsResult.revision, 1);
+  assert.equal(pushCfgRes.json().profileResult.applied, true);
+  assert.equal(pushCfgRes.json().profileResult.revision, 1);
+
+  const pullAfter = await app.inject({ method: 'GET', url: '/api/v1/sync/pull', headers: authHeader });
+  assert.equal(pullAfter.statusCode, 200);
+  assert.equal(pullAfter.json().settings.dailyReviewCap, 9);
+  assert.equal(pullAfter.json().settings.targetRetention, 0.9);
+  assert.equal(pullAfter.json().settings.revision, 1);
+  assert.equal(pullAfter.json().profile.nickname, '小哪吒');
+  assert.equal(pullAfter.json().profile.profileRevision, 1);
+
+  // 2. 并发冲突 LWW：较旧时间戳被拒绝，较新时间戳胜出
+  const stalePush = await app.inject({
+    method: 'POST',
+    url: '/api/v1/sync/push',
+    headers: authHeader,
+    payload: {
+      schemaVersion: 2,
+      settings: {
+        baseRevision: 0,
+        clientUpdatedAt: tOlder,
+        dailyReviewCap: 4,
+      },
+      profile: {
+        baseRevision: 0,
+        clientUpdatedAt: tOlder,
+        nickname: '旧昵称',
+      },
+    },
+  });
+  assert.equal(stalePush.statusCode, 200);
+  assert.equal(stalePush.json().settingsResult.applied, false);
+  assert.equal(stalePush.json().settingsResult.reason, 'CONFLICT_SERVER_NEWER');
+  assert.equal(stalePush.json().profileResult.applied, false);
+  assert.equal(stalePush.json().profileResult.reason, 'CONFLICT_SERVER_NEWER');
+
+  const newerPush = await app.inject({
+    method: 'POST',
+    url: '/api/v1/sync/push',
+    headers: authHeader,
+    payload: {
+      schemaVersion: 2,
+      settings: {
+        baseRevision: 0,
+        clientUpdatedAt: tNewer,
+        dailyReviewCap: 11,
+      },
+    },
+  });
+  assert.equal(newerPush.statusCode, 200);
+  assert.equal(newerPush.json().settingsResult.applied, true);
+  assert.equal(newerPush.json().settingsResult.revision, 2);
+
+  // 3. sync/push 与 PATCH /api/v1/settings 越界校验完全对称（均返回 400 且不写库）
+  const invalidCases = [
+    { dailyReviewCap: 0 },
+    { dailyReviewCap: 999 },
+    { ttsSpeed: 9 },
+    { targetRetention: 0.5 },
+    { dayCutoffHour: 25 },
+    { showPinyinByDefault: 'yes' },
+  ];
+  for (const invalidPayload of invalidCases) {
+    const rPatch = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/settings',
+      headers: authHeader,
+      payload: invalidPayload,
+    });
+    assert.equal(rPatch.statusCode, 400);
+
+    const rPush = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeader,
+      payload: { schemaVersion: 2, settings: { baseRevision: 2, ...invalidPayload } },
+    });
+    assert.equal(rPush.statusCode, 400);
+  }
+  const verifySetting = await prisma.userSetting.findUnique({ where: { userId: 'user_1' } });
+  assert.equal(verifySetting.dailyReviewCap, 11);
+
+  // 4. 三入口昵称校验一致（含 NUL \u0000 净化与超长/空白拒绝）
+  const nulRegister = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/register',
+    payload: { email: 'newp@example.com', password: 'password123', childNickname: ' \u0000\r\n ' },
+  });
+  assert.equal(nulRegister.statusCode, 400);
+
+  const longNickname = '一二三四五六七八九十甲乙丙丁戊己庚';
+  for (const endpoint of [
+    { method: 'PATCH', url: '/api/v1/profile', headers: authHeader, payload: { nickname: longNickname } },
+    {
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeader,
+      payload: { schemaVersion: 2, profile: { nickname: longNickname } },
+    },
+  ]) {
+    const res = await app.inject(endpoint);
+    assert.equal(res.statusCode, 400);
+  }
+
+  const nulCleanPatch = await app.inject({
+    method: 'PATCH',
+    url: '/api/v1/profile',
+    headers: authHeader,
+    payload: { nickname: '小\u0000敖丙', baseRevision: 1 },
+  });
+  assert.equal(nulCleanPatch.statusCode, 200);
+  assert.equal(nulCleanPatch.json().profile.nickname, '小敖丙');
+
+  // 5. 头像上传、魔数/体积/媒体类型校验、跨账号隔离、并发冲突、ETag 304 与 DELETE -> 404
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1]);
+  const spoofedBuf = Buffer.from('not-a-real-image-1234567890');
+  const oversizedBuf = Buffer.concat([fakeJpeg, Buffer.alloc(260 * 1024)]);
+
+  const badMime = await app.inject({
+    method: 'PUT',
+    url: '/api/v1/profile/avatar',
+    headers: { ...authHeader, 'content-type': 'text/plain' },
+    payload: fakeJpeg,
+  });
+  assert.equal(badMime.statusCode, 415);
+
+  const badMagic = await app.inject({
+    method: 'PUT',
+    url: '/api/v1/profile/avatar',
+    headers: { ...authHeader, 'content-type': 'image/jpeg' },
+    payload: spoofedBuf,
+  });
+  assert.equal(badMagic.statusCode, 400);
+
+  const tooLarge = await app.inject({
+    method: 'PUT',
+    url: '/api/v1/profile/avatar',
+    headers: { ...authHeader, 'content-type': 'image/jpeg' },
+    payload: oversizedBuf,
+  });
+  assert.equal(tooLarge.statusCode, 413);
+
+  const unauthAvatar = await app.inject({
+    method: 'GET',
+    url: '/api/v1/profile/avatar',
+  });
+  assert.equal(unauthAvatar.statusCode, 401);
+
+  const otherAvatar = await app.inject({
+    method: 'GET',
+    url: '/api/v1/profile/avatar',
+    headers: { authorization: `Bearer ${otherToken}` },
+  });
+  assert.equal(otherAvatar.statusCode, 404);
+
+  // 带 ; charset=binary 的 Content-Type 上传成功
+  const putAvatar1 = await app.inject({
+    method: 'PUT',
+    url: '/api/v1/profile/avatar',
+    headers: {
+      ...authHeader,
+      'content-type': 'image/jpeg; charset=binary',
+      'x-base-revision': '0',
+      'x-client-updated-at': tAvatar1,
+    },
+    payload: fakeJpeg,
+  });
+  assert.equal(putAvatar1.statusCode, 200);
+  assert.equal(putAvatar1.json().applied, true);
+  assert.equal(putAvatar1.json().avatarRevision, 1);
+  const sha1 = putAvatar1.json().avatarSha256;
+
+  // 较旧时间戳头像并发冲突（返回服务端最新元数据）
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const staleAvatarPut = await app.inject({
+    method: 'PUT',
+    url: '/api/v1/profile/avatar',
+    headers: {
+      ...authHeader,
+      'content-type': 'image/png',
+      'x-base-revision': '0',
+      'x-client-updated-at': tAvatarOlder,
+    },
+    payload: pngMagic,
+  });
+  assert.equal(staleAvatarPut.statusCode, 200);
+  assert.equal(staleAvatarPut.json().applied, false);
+  assert.equal(staleAvatarPut.json().reason, 'CONFLICT_SERVER_NEWER');
+  assert.equal(staleAvatarPut.json().avatarSha256, sha1);
+
+  // GET 头像 + ETag 304
+  const getAvatar = await app.inject({ method: 'GET', url: '/api/v1/profile/avatar', headers: authHeader });
+  assert.equal(getAvatar.statusCode, 200);
+  assert.equal(getAvatar.headers['x-content-type-options'], 'nosniff');
+  assert.equal(getAvatar.headers['content-type'], 'image/jpeg');
+  const etag = getAvatar.headers.etag;
+  assert.ok(etag);
+
+  const get304 = await app.inject({
+    method: 'GET',
+    url: '/api/v1/profile/avatar',
+    headers: { ...authHeader, 'if-none-match': etag },
+  });
+  assert.equal(get304.statusCode, 304);
+
+  // DELETE 恢复默认头像 -> 幂等且 GET 变 404
+  const delRes = await app.inject({
+    method: 'DELETE',
+    url: '/api/v1/profile/avatar',
+    headers: {
+      ...authHeader,
+      'x-base-revision': '1',
+      'x-client-updated-at': tAvatarDel,
+    },
+  });
+  assert.equal(delRes.statusCode, 200);
+  assert.equal(delRes.json().applied, true);
+  assert.equal(delRes.json().avatarSha256, null);
+
+  const get404 = await app.inject({ method: 'GET', url: '/api/v1/profile/avatar', headers: authHeader });
+  assert.equal(get404.statusCode, 404);
+
+  await app.close();
+
+  // 6. 非测试环境未配置 JWT_SECRET 必须拒绝启动
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevTestCtx = process.env.NODE_TEST_CONTEXT;
+  const prevJwt = process.env.JWT_SECRET;
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.NODE_TEST_CONTEXT;
+    delete process.env.JWT_SECRET;
+    await assert.rejects(() => buildApp({ prisma, logger: false }), /JWT_SECRET/);
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevTestCtx !== undefined) process.env.NODE_TEST_CONTEXT = prevTestCtx;
+    if (prevJwt !== undefined) process.env.JWT_SECRET = prevJwt;
+  }
 });

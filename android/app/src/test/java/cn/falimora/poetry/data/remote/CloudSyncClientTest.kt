@@ -1,5 +1,6 @@
 package cn.falimora.poetry.data.remote
 
+import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.PoemEntity
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -412,5 +413,148 @@ class CloudSyncClientTest {
         assertTrue(pushDeferred.await().ok)
         assertTrue(pullDeferred.await().ok)
         assertEquals(1, refreshCount.get())
+    }
+
+    @Test
+    fun pushAndPull_parsesSettingsAndProfileRevisions() = runBlocking {
+        val store = InMemoryCloudAuthStore(
+            CloudAuthTokens("acc", "ref", "parent@example.com")
+        )
+        var capturedBody = ""
+        val httpClient = mockHttpClient { req, body ->
+            when (req.url.encodedPath) {
+                "/poetry/api/v1/sync/push" -> {
+                    capturedBody = body
+                    jsonResponse(
+                        req,
+                        200,
+                        """
+                        {
+                          "appliedPoemsCount": 0,
+                          "appliedEventsCount": 0,
+                          "settingsResult": {"applied": true, "reason": "APPLIED", "revision": 3},
+                          "profileResult": {"applied": true, "reason": "APPLIED", "revision": 2}
+                        }
+                        """.trimIndent()
+                    )
+                }
+                "/poetry/api/v1/sync/pull" -> jsonResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "serverTime": "2026-12-25T10:00:00.000Z",
+                      "settings": {"dailyReviewCap": 10, "targetRetention": 0.9, "revision": 3},
+                      "profile": {"nickname": "小哪吒", "profileRevision": 2, "avatarSha256": "abc123", "avatarRevision": 4, "totalStars": 8, "streakDays": 2},
+                      "poems": [],
+                      "reviewLogs": []
+                    }
+                    """.trimIndent()
+                )
+                else -> jsonResponse(req, 404, """{}""")
+            }
+        }
+
+        val client = CloudSyncClient(store, httpClient)
+        val localSettings = AppSettingsEntity(
+            childNickname = "小哪吒",
+            dailyReviewCap = 10,
+            targetRetention = 0.90,
+            settingsDirty = true,
+            settingsUpdatedAtMs = 1_766_656_800_000L,
+            settingsBaseRevision = 2,
+            profileDirty = true,
+            profileUpdatedAtMs = 1_766_656_800_000L,
+            profileBaseRevision = 1
+        )
+        val pushRes = client.pushSync(baseUrl, emptyList(), emptyList(), settings = localSettings, pushSettings = true, pushProfile = true)
+        assertTrue(pushRes.ok)
+        assertTrue(capturedBody.contains("\"settings\""))
+        assertTrue(capturedBody.contains("\"profile\""))
+        assertEquals(3, pushRes.settingsResult?.revision)
+        assertEquals(2, pushRes.profileResult?.revision)
+
+        val pullRes = client.pullSync(baseUrl, 0L)
+        assertTrue(pullRes.ok)
+        assertEquals(3, pullRes.settings?.revision)
+        assertEquals(10, pullRes.settings?.dailyReviewCap)
+        assertEquals("小哪吒", pullRes.profile?.nickname)
+        assertEquals("abc123", pullRes.profile?.avatarSha256)
+        assertEquals(4, pullRes.profile?.avatarRevision)
+    }
+
+    @Test
+    fun avatarEndpoints_handleConflict304And404WithTokenRefresh() = runBlocking {
+        val store = InMemoryCloudAuthStore(
+            CloudAuthTokens("expired_acc", "ref_v1", "parent@example.com")
+        )
+        val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        var getStep = 0
+        val httpClient = mockHttpClient { req, _ ->
+            when {
+                req.url.encodedPath == "/poetry/api/v1/auth/refresh" ->
+                    jsonResponse(req, 200, """{"accessToken":"fresh_acc","refreshToken":"ref_v2"}""")
+                req.url.encodedPath == "/poetry/api/v1/profile/avatar" && req.method == "PUT" -> {
+                    if (req.header("Authorization") != "Bearer fresh_acc") {
+                        jsonResponse(req, 401, """{"error":"UNAUTHORIZED"}""")
+                    } else {
+                        assertEquals("1", req.header("X-Base-Revision"))
+                        jsonResponse(
+                            req,
+                            200,
+                            """{"ok":true,"applied":false,"reason":"CONFLICT_SERVER_NEWER","avatarSha256":"server_sha","avatarRevision":5}"""
+                        )
+                    }
+                }
+                req.url.encodedPath == "/poetry/api/v1/profile/avatar" && req.method == "GET" -> {
+                    getStep++
+                    when (getStep) {
+                        1 -> Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("ETag", "\"server_sha\"")
+                            .body(fakeJpeg.toResponseBody("image/jpeg".toMediaType()))
+                            .build()
+                        2 -> Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(304)
+                            .message("Not Modified")
+                            .body(ByteArray(0).toResponseBody(null))
+                            .build()
+                        else -> jsonResponse(req, 404, """{"error":"AVATAR_NOT_FOUND"}""")
+                    }
+                }
+                req.url.encodedPath == "/poetry/api/v1/profile/avatar" && req.method == "DELETE" ->
+                    jsonResponse(req, 200, """{"ok":true,"applied":true,"reason":"APPLIED","avatarSha256":null,"avatarRevision":6}""")
+                else -> jsonResponse(req, 404, """{}""")
+            }
+        }
+
+        val client = CloudSyncClient(store, httpClient)
+        val putRes = client.uploadAvatar(baseUrl, fakeJpeg, baseRevision = 1, updatedAtMs = 1_766_656_800_000L)
+        assertTrue(putRes.ok)
+        assertFalse(putRes.applied)
+        assertEquals("CONFLICT_SERVER_NEWER", putRes.reason)
+        assertEquals("server_sha", putRes.avatarSha256)
+        assertEquals(5, putRes.avatarRevision)
+
+        val dl1 = client.downloadAvatar(baseUrl, ifNoneMatchSha256 = null)
+        assertTrue(dl1 is AvatarDownloadResult.Downloaded)
+        assertEquals("server_sha", (dl1 as AvatarDownloadResult.Downloaded).sha256)
+
+        val dl2 = client.downloadAvatar(baseUrl, ifNoneMatchSha256 = "server_sha")
+        assertTrue(dl2 is AvatarDownloadResult.NotModified)
+
+        val dl3 = client.downloadAvatar(baseUrl, ifNoneMatchSha256 = null)
+        assertTrue(dl3 is AvatarDownloadResult.NotFound)
+
+        val delRes = client.deleteAvatar(baseUrl, baseRevision = 5, updatedAtMs = 1_766_656_900_000L)
+        assertTrue(delRes.ok)
+        assertTrue(delRes.applied)
+        assertNull(delRes.avatarSha256)
+        assertEquals(6, delRes.avatarRevision)
     }
 }

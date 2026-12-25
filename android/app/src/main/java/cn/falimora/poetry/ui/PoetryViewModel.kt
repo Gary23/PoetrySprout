@@ -1,6 +1,7 @@
 package cn.falimora.poetry.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,6 +18,7 @@ import cn.falimora.poetry.core.algorithm.ScheduleState
 import cn.falimora.poetry.core.tts.PoemTtsPlayer
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.IndexedPresetPoem
+import cn.falimora.poetry.data.local.NicknameValidation
 import cn.falimora.poetry.data.local.PoemEntity
 import cn.falimora.poetry.data.local.PresetPoem
 import cn.falimora.poetry.data.local.ReviewLogEntity
@@ -66,17 +68,25 @@ data class ReciteSessionState(
     val enteredAtMs: Long = 0L,
     val submitting: Boolean = false,
     val completionState: ReciteCompletionState? = null,
-    val isAuthorVisible: Boolean = false,
+    val isAuthorRevealedInBlind: Boolean = false,
     val didRevealAuthor: Boolean = false
 ) {
+    /** 看着读 / 看首字 / 挖空练 自动展示诗人；遮住背 仅在主动点击占位格揭晓后展示 */
+    val isAuthorVisible: Boolean
+        get() = assistMode != AssistMode.BLIND || isAuthorRevealedInBlind
+
     val peekCount: Int get() = revealedChars.size + if (didRevealAuthor) 1 else 0
 
     fun changeAssistMode(mode: AssistMode) = copy(
         assistMode = mode,
-        isAuthorVisible = isAuthorVisible && mode != AssistMode.BLIND
+        isAuthorRevealedInBlind = if (mode == AssistMode.BLIND) false else isAuthorRevealedInBlind
     )
 
-    fun revealAuthor() = copy(isAuthorVisible = true, didRevealAuthor = true)
+    fun revealAuthor() = if (assistMode == AssistMode.BLIND) {
+        copy(isAuthorRevealedInBlind = true, didRevealAuthor = true)
+    } else {
+        this
+    }
 }
 
 @Immutable
@@ -268,7 +278,7 @@ internal fun computeUiState(
     val visibleDue = due.take(remainingQuota)
     val overflowDue = (due.size - visibleDue.size).coerceAtLeast(0)
 
-    // 做法 A：到期复习队列 + 仅 1 首最早加入的 LEARNING 主学新诗
+    // 到期复习队列 + 全部非暂停、未背过的 LEARNING 初学古诗（每日自动入计划且不受复习上限截断）
     val dueTasks = visibleDue.map { item ->
         TodayTaskItem(
             poem = item.poem,
@@ -278,16 +288,16 @@ internal fun computeUiState(
             isGraduated = item.isGraduated
         )
     }
-    val primaryLearnTask = learning.firstOrNull()?.let { firstLearn ->
+    val learningTasks = learning.map { learnPoem ->
         TodayTaskItem(
-            poem = firstLearn,
+            poem = learnPoem,
             kind = TodayTaskKind.LEARNING,
-            growthTier = PoetryScheduler.deriveGrowthTier(firstLearn.toScheduleState()),
-            readPracticedToday = firstLearn.id in todayReadPracticePoemIds,
+            growthTier = PoetryScheduler.deriveGrowthTier(learnPoem.toScheduleState()),
+            readPracticedToday = learnPoem.id in todayReadPracticePoemIds,
             isGraduated = false
         )
     }
-    val todayQueue = if (primaryLearnTask != null) dueTasks + primaryLearnTask else dueTasks
+    val todayQueue = dueTasks + learningTasks
     val todayPendingTasks = todayQueue.filterNot { it.kind == TodayTaskKind.LEARNING && it.readPracticedToday }
     // P1-2：严格按今日队列内口径计算分母与已完成数
     val todayDoneCount = todayQueue.count { it.poem.id in todayActionedPoemIds }
@@ -343,13 +353,6 @@ internal fun computeUiState(
         if (currentPoem.status == PoemStatus.PAUSED.name) continue
         val before = PoetryScheduler.parseSnapshotForUndo(firstLog.beforeSnapshotJson)
         if (before?.status == PoemStatus.ACTIVE || before?.status == PoemStatus.PAUSED) continue
-        val hasEarlierLearning = learning.any { other ->
-            other.id != currentPoem.id &&
-                other.startedAtMs <= firstLog.reviewedAtMs &&
-                (other.startedAtMs < currentPoem.startedAtMs ||
-                    (other.startedAtMs == currentPoem.startedAtMs && other.id < currentPoem.id))
-        }
-        if (hasEarlierLearning) continue
         completedFirstRecitedItems.add(
             TodayScrollItem(
                 poem = currentPoem,
@@ -361,17 +364,17 @@ internal fun computeUiState(
         )
     }
 
-    val completedReadPracticeItem = if (primaryLearnTask != null && primaryLearnTask.readPracticedToday) {
-        TodayScrollItem(
-            poem = primaryLearnTask.poem,
-            taskKind = TodayTaskKind.LEARNING,
-            isDoneToday = true,
-            completionKind = TodayScrollCompletionKind.READ_PRACTICE_DONE,
-            isGraduated = false
-        )
-    } else {
-        null
-    }
+    val completedReadPracticeItems = learningTasks
+        .filter { it.readPracticedToday }
+        .map { task ->
+            TodayScrollItem(
+                poem = task.poem,
+                taskKind = TodayTaskKind.LEARNING,
+                isDoneToday = true,
+                completionKind = TodayScrollCompletionKind.READ_PRACTICE_DONE,
+                isGraduated = false
+            )
+        }
 
     val pendingItems = todayPendingTasks.map { task ->
         TodayScrollItem(
@@ -383,7 +386,7 @@ internal fun computeUiState(
         )
     }
     val pendingIds = pendingItems.mapTo(HashSet()) { it.poem.id }
-    val completedItems = (completedReviewItems + completedFirstRecitedItems + listOfNotNull(completedReadPracticeItem))
+    val completedItems = (completedReviewItems + completedFirstRecitedItems + completedReadPracticeItems)
         .distinctBy { it.poem.id }
         .filter { it.poem.id !in pendingIds }
     val todayScrollItems = pendingItems + completedItems
@@ -442,25 +445,11 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
     private val _parentSubTab = MutableStateFlow(ParentSubTab.EDITOR)
     val parentSubTab: StateFlow<ParentSubTab> = _parentSubTab.asStateFlow()
 
+    private val _archiveFocusPoemId = MutableStateFlow<String?>(null)
+    val archiveFocusPoemId: StateFlow<String?> = _archiveFocusPoemId.asStateFlow()
+
     private val _reciteRoute = MutableStateFlow<ReciteRoute?>(null)
     val reciteRoute: StateFlow<ReciteRoute?> = _reciteRoute.asStateFlow()
-
-    private val _isParentUnlocked = MutableStateFlow(false)
-    val isParentUnlocked: StateFlow<Boolean> = _isParentUnlocked.asStateFlow()
-
-    private val _showParentGateDialog = MutableStateFlow(false)
-    val showParentGateDialog: StateFlow<Boolean> = _showParentGateDialog.asStateFlow()
-
-    private val _parentGateChallenge = MutableStateFlow(ParentMathChallenge.generate())
-    val parentGateChallenge: StateFlow<ParentMathChallenge> = _parentGateChallenge.asStateFlow()
-
-    private val _parentGateWrongAttempts = MutableStateFlow(0)
-    val parentGateWrongAttempts: StateFlow<Int> = _parentGateWrongAttempts.asStateFlow()
-
-    private val _parentGateCooldownUntilMs = MutableStateFlow(0L)
-    val parentGateCooldownUntilMs: StateFlow<Long> = _parentGateCooldownUntilMs.asStateFlow()
-
-    private var backgroundedAtMs: Long? = null
 
     private val _reciteSession = MutableStateFlow(ReciteSessionState())
     val reciteSession: StateFlow<ReciteSessionState> = _reciteSession.asStateFlow()
@@ -520,9 +509,6 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectTab(tab: AppTab) {
         stopSpeaking()
-        if (tab != AppTab.PARENT) {
-            _isParentUnlocked.value = false
-        }
         _currentTab.value = tab
     }
 
@@ -531,71 +517,32 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         _parentSubTab.value = subTab
     }
 
+    fun openArchiveForPoem(poemId: String) {
+        stopSpeaking()
+        _archiveFocusPoemId.value = poemId
+        _parentSubTab.value = ParentSubTab.ARCHIVE
+    }
+
+    fun consumeArchiveFocusPoem() {
+        _archiveFocusPoemId.value = null
+    }
+
     fun requestEnterParent() {
         stopSpeaking()
-        if (!uiState.value.settings.parentGateEnabled || _isParentUnlocked.value) {
-            _currentTab.value = AppTab.PARENT
-        } else {
-            _parentGateChallenge.value = ParentMathChallenge.generate()
-            _showParentGateDialog.value = true
-        }
-    }
-
-    fun dismissParentGate() {
-        _showParentGateDialog.value = false
-    }
-
-    fun submitParentGateAnswer(input: Int): Boolean {
-        val now = System.currentTimeMillis()
-        if (_parentGateCooldownUntilMs.value > 0L) {
-            if (now < _parentGateCooldownUntilMs.value) {
-                return false
-            }
-            _parentGateCooldownUntilMs.value = 0L
-        }
-        if (input == _parentGateChallenge.value.answer) {
-            _parentGateWrongAttempts.value = 0
-            _parentGateCooldownUntilMs.value = 0L
-            _isParentUnlocked.value = true
-            _showParentGateDialog.value = false
-            _currentTab.value = AppTab.PARENT
-            return true
-        }
-        val attempts = _parentGateWrongAttempts.value + 1
-        if (attempts >= 3) {
-            _parentGateWrongAttempts.value = 0
-            _parentGateCooldownUntilMs.value = now + 30_000L
-        } else {
-            _parentGateWrongAttempts.value = attempts
-        }
-        _parentGateChallenge.value = ParentMathChallenge.generate()
-        return false
+        _currentTab.value = AppTab.PARENT
     }
 
     fun lockParentSpace() {
         stopSpeaking()
-        _isParentUnlocked.value = false
         _currentTab.value = AppTab.HOME
     }
 
     fun onAppBackgrounded() {
         stopSpeaking()
-        backgroundedAtMs = System.currentTimeMillis()
     }
 
     fun onAppResumed() {
         refreshLogicalDateIfNeeded()
-        val bgAt = backgroundedAtMs
-        backgroundedAtMs = null
-        if (bgAt != null &&
-            System.currentTimeMillis() - bgAt > 60_000L &&
-            _reciteRoute.value == null &&
-            _currentTab.value == AppTab.PARENT &&
-            uiState.value.settings.parentGateEnabled
-        ) {
-            _isParentUnlocked.value = false
-            _currentTab.value = AppTab.HOME
-        }
     }
 
     fun startTodayChallenge(startPoemId: String? = null) {
@@ -651,9 +598,6 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         _reciteSession.value = ReciteSessionState()
         if (route != null) {
             _currentTab.value = route.originTab
-            if (route.originTab != AppTab.PARENT) {
-                _isParentUnlocked.value = false
-            }
         }
     }
 
@@ -923,12 +867,54 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun updateSyncedSettings(transform: (AppSettingsEntity) -> AppSettingsEntity) {
+        viewModelScope.launch {
+            repository.updateSyncedSettings(transform)
+        }
+    }
+
+    fun updateChildNickname(rawNickname: String) {
+        viewModelScope.launch {
+            when (val res = repository.updateChildNickname(rawNickname)) {
+                is NicknameValidation.Valid -> {
+                    _toast.value = ToastEvent("已保存孩子名称「${res.normalized}」")
+                }
+                is NicknameValidation.Invalid -> {
+                    _toast.value = ToastEvent(res.errorMessage)
+                }
+            }
+        }
+    }
+
+    fun updateChildAvatarFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = repository.updateChildAvatarFromUri(uri)
+            _toast.value = if (res.isSuccess) {
+                ToastEvent("已更新孩子头像（同步至阿里云后跨设备生效）")
+            } else {
+                ToastEvent(res.exceptionOrNull()?.message ?: "头像处理失败，请换一张图片重试")
+            }
+        }
+    }
+
+    fun resetChildAvatarToDefault() {
+        viewModelScope.launch {
+            repository.resetChildAvatarToDefault()
+            _toast.value = ToastEvent("已恢复默认头像")
+        }
+    }
+
+    fun updateServerBaseUrl(url: String) {
+        viewModelScope.launch {
+            repository.updateServerBaseUrl(url)
+            _toast.value = ToastEvent("已保存服务器地址")
+        }
+    }
+
     private suspend fun persistPendingServerUrl(pendingServerUrl: String?) {
         val trimmed = pendingServerUrl?.trim()?.trimEnd('/')
         if (!trimmed.isNullOrEmpty() && (trimmed.startsWith("http://") || trimmed.startsWith("https://"))) {
-            repository.updateSettings {
-                if (it.serverBaseUrl != trimmed) it.copy(serverBaseUrl = trimmed) else it
-            }
+            repository.updateServerBaseUrl(trimmed)
         }
     }
 
@@ -943,9 +929,11 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cloudLogout() {
-        repository.logoutCloud()
-        _cloudEmail.value = null
-        _toast.value = ToastEvent("已退出云端账号，本地数据完整保留")
+        viewModelScope.launch {
+            repository.logoutCloud()
+            _cloudEmail.value = null
+            _toast.value = ToastEvent("已退出云端账号，本地数据完整保留")
+        }
     }
 
     fun syncCloudNow(pendingServerUrl: String? = null) {

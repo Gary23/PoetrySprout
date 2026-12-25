@@ -37,7 +37,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import cn.falimora.poetry.ui.components.NezhaTopNavBar
-import cn.falimora.poetry.ui.components.ParentMathGateDialog
 import cn.falimora.poetry.ui.garden.GardenScreen
 import cn.falimora.poetry.ui.home.HomeScreen
 import cn.falimora.poetry.ui.parent.ParentSpaceScreen
@@ -67,10 +66,6 @@ fun PoetryRootScreen(viewModel: PoetryViewModel) {
 
     val reciteRoute by viewModel.reciteRoute.collectAsState()
     val currentTab by viewModel.currentTab.collectAsState()
-    val showGateDialog by viewModel.showParentGateDialog.collectAsState()
-    val gateChallenge by viewModel.parentGateChallenge.collectAsState()
-    val gateWrongAttempts by viewModel.parentGateWrongAttempts.collectAsState()
-    val gateCooldownUntilMs by viewModel.parentGateCooldownUntilMs.collectAsState()
 
     BackHandler(enabled = reciteRoute != null) {
         viewModel.exitRecite()
@@ -129,16 +124,6 @@ fun PoetryRootScreen(viewModel: PoetryViewModel) {
                     }
                 }
             }
-        }
-
-        if (showGateDialog) {
-            ParentMathGateDialog(
-                challenge = gateChallenge,
-                wrongAttempts = gateWrongAttempts,
-                cooldownUntilMs = gateCooldownUntilMs,
-                onSubmitAnswer = viewModel::submitParentGateAnswer,
-                onDismiss = viewModel::dismissParentGate
-            )
         }
     }
 }
@@ -266,6 +251,7 @@ private fun MainTabContent(viewModel: PoetryViewModel) {
                 val presets by viewModel.presets.collectAsState()
                 val cloudEmail by viewModel.cloudEmail.collectAsState()
                 val syncing by viewModel.syncing.collectAsState()
+                val archiveFocusPoemId by viewModel.archiveFocusPoemId.collectAsState()
 
                 ParentSpaceScreen(
                     parentSubTab = parentSubTab,
@@ -273,7 +259,10 @@ private fun MainTabContent(viewModel: PoetryViewModel) {
                     presets = presets,
                     cloudEmail = cloudEmail,
                     syncing = syncing,
+                    archiveFocusPoemId = archiveFocusPoemId,
                     onSelectSubTab = viewModel::selectParentSubTab,
+                    onOpenArchiveForPoem = viewModel::openArchiveForPoem,
+                    onConsumedArchiveFocusPoem = viewModel::consumeArchiveFocusPoem,
                     onLockAndExit = viewModel::lockParentSpace,
                     onImportPreset = viewModel::importPresetAndLearn,
                     onSaveCustom = viewModel::createCustomPoem,
@@ -281,7 +270,11 @@ private fun MainTabContent(viewModel: PoetryViewModel) {
                     onUndoLast = viewModel::undoLastReview,
                     onTogglePause = viewModel::togglePause,
                     onDelete = viewModel::deletePoem,
-                    onUpdateSettings = viewModel::updateSettings,
+                    onUpdateSyncedSettings = viewModel::updateSyncedSettings,
+                    onUpdateChildNickname = viewModel::updateChildNickname,
+                    onPickAvatarUri = viewModel::updateChildAvatarFromUri,
+                    onResetAvatar = viewModel::resetChildAvatarToDefault,
+                    onUpdateServerBaseUrl = viewModel::updateServerBaseUrl,
                     onCloudLogin = viewModel::cloudLogin,
                     onCloudLogout = viewModel::cloudLogout,
                     onSyncNow = viewModel::syncCloudNow

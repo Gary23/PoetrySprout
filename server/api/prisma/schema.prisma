@@ -54,21 +54,38 @@ model RefreshToken {
 }
 
 model ChildProfile {
-  id           String          @id @default(cuid())
-  userId       String
-  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  nickname     String
-  grade        String          @default("一年级")
-  avatarKey    String          @default("sprout_1")
-  totalStars   Int             @default(0)
-  streakDays   Int             @default(0)
-  lastActiveOn String?
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
-  poems        Poem[]
-  reviewLogs   PoemReviewLog[]
+  id                     String              @id @default(cuid())
+  userId                 String
+  user                   User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nickname               String
+  grade                  String              @default("一年级")
+  avatarKey              String              @default("sprout_1")
+  profileRevision        Int                 @default(0)
+  profileClientUpdatedAt DateTime?
+  avatarSha256           String?
+  avatarMime             String?
+  avatarRevision         Int                 @default(0)
+  avatarUpdatedAt        DateTime?
+  avatar                 ChildProfileAvatar?
+  totalStars             Int                 @default(0)
+  streakDays             Int                 @default(0)
+  lastActiveOn           String?
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+  poems                  Poem[]
+  reviewLogs             PoemReviewLog[]
 
   @@index([userId])
+}
+
+model ChildProfileAvatar {
+  profileId String       @id
+  profile   ChildProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  mimeType  String
+  data      Bytes
+  sizeBytes Int
+  sha256    String
+  updatedAt DateTime     @updatedAt
 }
 
 model Poem {
@@ -148,15 +165,17 @@ model PoemReviewLog {
 }
 
 model UserSetting {
-  id                  String   @id @default(cuid())
-  userId              String   @unique
-  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  dailyReviewCap      Int      @default(6)
-  dayCutoffHour       Int      @default(4)
-  targetRetention     Float    @default(0.93)
-  maxIntervalDays     Int      @default(180)
-  showPinyinByDefault Boolean  @default(true)
-  parentLockEnabled   Boolean  @default(false)
-  ttsSpeed            Float    @default(0.85)
-  updatedAt           DateTime @updatedAt
+  id                  String    @id @default(cuid())
+  userId              String    @unique
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dailyReviewCap      Int       @default(6)
+  dayCutoffHour       Int       @default(4)
+  targetRetention     Float     @default(0.93)
+  maxIntervalDays     Int       @default(180)
+  showPinyinByDefault Boolean   @default(true)
+  parentLockEnabled   Boolean   @default(false)
+  ttsSpeed            Float     @default(0.85)
+  revision            Int       @default(0)
+  clientUpdatedAt     DateTime?
+  updatedAt           DateTime  @updatedAt
 }

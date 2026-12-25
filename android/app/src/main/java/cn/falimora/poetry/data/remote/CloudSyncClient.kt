@@ -1,6 +1,7 @@
 package cn.falimora.poetry.data.remote
 
 import android.content.Context
+import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.PoemEntity
 import cn.falimora.poetry.data.local.ReviewLogEntity
 import com.google.gson.Gson
@@ -23,13 +24,21 @@ data class AuthResult(
     val email: String? = null
 )
 
+data class DomainMutationResult(
+    val applied: Boolean,
+    val reason: String? = null,
+    val revision: Int? = null
+)
+
 data class SyncResult(
     val ok: Boolean,
     val message: String,
     val pushedPoems: Int = 0,
     val pushedEvents: Int = 0,
     val pulledPoems: Int = 0,
-    val pulledLogs: Int = 0
+    val pulledLogs: Int = 0,
+    val settingsResult: DomainMutationResult? = null,
+    val profileResult: DomainMutationResult? = null
 )
 
 data class PulledSettings(
@@ -39,7 +48,18 @@ data class PulledSettings(
     val maxIntervalDays: Int?,
     val showPinyinByDefault: Boolean?,
     val parentLockEnabled: Boolean?,
-    val ttsSpeed: Float?
+    val ttsSpeed: Float?,
+    val revision: Int? = null
+)
+
+data class PulledProfile(
+    val nickname: String?,
+    val profileRevision: Int?,
+    val avatarSha256: String?,
+    val avatarRevision: Int?,
+    val totalStars: Int?,
+    val streakDays: Int?,
+    val lastActiveOn: String?
 )
 
 data class PullSyncResult(
@@ -50,9 +70,26 @@ data class PullSyncResult(
     val streakDays: Int? = null,
     val lastActiveOn: String? = null,
     val settings: PulledSettings? = null,
+    val profile: PulledProfile? = null,
     val poems: List<PoemEntity> = emptyList(),
     val reviewLogs: List<ReviewLogEntity> = emptyList()
 )
+
+data class AvatarMutationResult(
+    val ok: Boolean,
+    val applied: Boolean = false,
+    val reason: String? = null,
+    val avatarSha256: String? = null,
+    val avatarRevision: Int? = null,
+    val message: String = ""
+)
+
+sealed class AvatarDownloadResult {
+    data class Downloaded(val bytes: ByteArray, val sha256: String?) : AvatarDownloadResult()
+    object NotModified : AvatarDownloadResult()
+    object NotFound : AvatarDownloadResult()
+    data class Failure(val message: String) : AvatarDownloadResult()
+}
 
 internal data class CloudAuthTokens(
     val accessToken: String?,
@@ -110,11 +147,17 @@ class CloudSyncClient internal constructor(
 
     private val gson = Gson()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val jpegType = "image/jpeg".toMediaType()
     private val refreshLock = Any()
 
     private sealed class AuthorizedResponse {
-        data class Http(val code: Int, val body: String) : AuthorizedResponse()
+        data class Http(val code: Int, val body: String, val etag: String? = null) : AuthorizedResponse()
         data class Failure(val message: String) : AuthorizedResponse()
+    }
+
+    private sealed class AuthorizedBinaryResponse {
+        data class Http(val code: Int, val bytes: ByteArray, val etag: String? = null) : AuthorizedBinaryResponse()
+        data class Failure(val message: String) : AuthorizedBinaryResponse()
     }
 
     private sealed class RefreshResult {
@@ -173,7 +216,10 @@ class CloudSyncClient internal constructor(
     suspend fun pushSync(
         baseUrl: String,
         poems: List<PoemEntity>,
-        unsyncedLogs: List<ReviewLogEntity>
+        unsyncedLogs: List<ReviewLogEntity>,
+        settings: AppSettingsEntity? = null,
+        pushSettings: Boolean = false,
+        pushProfile: Boolean = false
     ): SyncResult = withContext(Dispatchers.IO) {
         try {
             val cleanBase = baseUrl.trim().trimEnd('/')
@@ -227,13 +273,32 @@ class CloudSyncClient internal constructor(
                 )
             }
 
-            val payloadJson = gson.toJson(
-                mapOf(
-                    "schemaVersion" to 2,
-                    "poems" to poemDtos,
-                    "reviewEvents" to eventDtos
-                )
+            val payloadMap = mutableMapOf<String, Any>(
+                "schemaVersion" to 2,
+                "poems" to poemDtos,
+                "reviewEvents" to eventDtos
             )
+            if (pushSettings && settings != null) {
+                payloadMap["settings"] = mapOf(
+                    "baseRevision" to settings.settingsBaseRevision,
+                    "clientUpdatedAt" to Instant.ofEpochMilli(settings.settingsUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()).toString(),
+                    "dailyReviewCap" to settings.dailyReviewCap,
+                    "dayCutoffHour" to settings.dayCutoffHour,
+                    "targetRetention" to settings.targetRetention,
+                    "maxIntervalDays" to settings.maxIntervalDays,
+                    "showPinyinByDefault" to settings.showPinyinByDefault,
+                    "parentLockEnabled" to settings.parentLockEnabled,
+                    "ttsSpeed" to settings.ttsSpeed
+                )
+            }
+            if (pushProfile && settings != null) {
+                payloadMap["profile"] = mapOf(
+                    "baseRevision" to settings.profileBaseRevision,
+                    "clientUpdatedAt" to Instant.ofEpochMilli(settings.profileUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()).toString(),
+                    "nickname" to settings.childNickname
+                )
+            }
+            val payloadJson = gson.toJson(payloadMap)
 
             val resp = executeAuthorizedRequest(
                 cleanBase = cleanBase,
@@ -261,7 +326,28 @@ class CloudSyncClient internal constructor(
                             val obj = runCatching { gson.fromJson(resp.body, JsonObject::class.java) }.getOrNull()
                             val pCnt = obj?.optIntOrNull("appliedPoemsCount") ?: 0
                             val eCnt = obj?.optIntOrNull("appliedEventsCount") ?: 0
-                            SyncResult(true, "推送成功", pushedPoems = pCnt, pushedEvents = eCnt)
+                            val settingsRes = obj?.getAsJsonObjectOrNull("settingsResult")?.let { sr ->
+                                DomainMutationResult(
+                                    applied = sr.optBoolOrNull("applied") ?: true,
+                                    reason = sr.optStringOrNull("reason"),
+                                    revision = sr.optIntOrNull("revision")
+                                )
+                            }
+                            val profileRes = obj?.getAsJsonObjectOrNull("profileResult")?.let { pr ->
+                                DomainMutationResult(
+                                    applied = pr.optBoolOrNull("applied") ?: true,
+                                    reason = pr.optStringOrNull("reason"),
+                                    revision = pr.optIntOrNull("revision")
+                                )
+                            }
+                            SyncResult(
+                                ok = true,
+                                message = "推送成功",
+                                pushedPoems = pCnt,
+                                pushedEvents = eCnt,
+                                settingsResult = settingsRes,
+                                profileResult = profileRes
+                            )
                         }
                     }
                 }
@@ -270,6 +356,177 @@ class CloudSyncClient internal constructor(
             SyncResult(false, "同步异常：${e.localizedMessage ?: "网络不可达"}")
         }
     }
+
+    /** 旧版服务端降级兜底：当 sync/push 未返回 settingsResult 时调用 PATCH /api/v1/settings */
+    suspend fun patchSettingsFallback(baseUrl: String, settings: AppSettingsEntity): DomainMutationResult? =
+        withContext(Dispatchers.IO) {
+            try {
+                val cleanBase = baseUrl.trim().trimEnd('/')
+                val payloadJson = gson.toJson(
+                    mapOf(
+                        "dailyReviewCap" to settings.dailyReviewCap,
+                        "dayCutoffHour" to settings.dayCutoffHour,
+                        "targetRetention" to settings.targetRetention,
+                        "maxIntervalDays" to settings.maxIntervalDays,
+                        "showPinyinByDefault" to settings.showPinyinByDefault,
+                        "parentLockEnabled" to settings.parentLockEnabled,
+                        "ttsSpeed" to settings.ttsSpeed
+                    )
+                )
+                val resp = executeAuthorizedRequest(
+                    cleanBase = cleanBase,
+                    notLoggedInMessage = "未登录云端账号",
+                    actionLabel = "更新设置"
+                ) { token ->
+                    Request.Builder()
+                        .url("$cleanBase/api/v1/settings")
+                        .header("Authorization", "Bearer $token")
+                        .patch(payloadJson.toRequestBody(jsonType))
+                        .build()
+                }
+                when (resp) {
+                    is AuthorizedResponse.Failure -> null
+                    is AuthorizedResponse.Http -> {
+                        if (resp.code == 401) {
+                            authStore.clear()
+                            return@withContext null
+                        }
+                        if (resp.code !in 200..299) return@withContext null
+                        val obj = runCatching { gson.fromJson(resp.body, JsonObject::class.java) }.getOrNull()
+                        DomainMutationResult(
+                            applied = true,
+                            reason = "APPLIED",
+                            revision = obj?.optIntOrNull("revision")
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun uploadAvatar(
+        baseUrl: String,
+        jpegBytes: ByteArray,
+        baseRevision: Int,
+        updatedAtMs: Long
+    ): AvatarMutationResult = withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val updatedAtIso = Instant.ofEpochMilli(updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()).toString()
+            val resp = executeAuthorizedRequest(
+                cleanBase = cleanBase,
+                notLoggedInMessage = "尚未登录阿里云账号",
+                actionLabel = "上传头像"
+            ) { token ->
+                Request.Builder()
+                    .url("$cleanBase/api/v1/profile/avatar")
+                    .header("Authorization", "Bearer $token")
+                    .header("X-Base-Revision", baseRevision.toString())
+                    .header("X-Client-Updated-At", updatedAtIso)
+                    .put(jpegBytes.toRequestBody(jpegType))
+                    .build()
+            }
+            parseAvatarMutationResponse(resp, actionLabel = "上传头像")
+        } catch (e: Exception) {
+            AvatarMutationResult(false, message = "上传头像异常：${e.localizedMessage ?: "网络不可达"}")
+        }
+    }
+
+    suspend fun deleteAvatar(
+        baseUrl: String,
+        baseRevision: Int,
+        updatedAtMs: Long
+    ): AvatarMutationResult = withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val updatedAtIso = Instant.ofEpochMilli(updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()).toString()
+            val resp = executeAuthorizedRequest(
+                cleanBase = cleanBase,
+                notLoggedInMessage = "尚未登录阿里云账号",
+                actionLabel = "恢复默认头像"
+            ) { token ->
+                Request.Builder()
+                    .url("$cleanBase/api/v1/profile/avatar")
+                    .header("Authorization", "Bearer $token")
+                    .header("X-Base-Revision", baseRevision.toString())
+                    .header("X-Client-Updated-At", updatedAtIso)
+                    .delete()
+                    .build()
+            }
+            parseAvatarMutationResponse(resp, actionLabel = "恢复默认头像")
+        } catch (e: Exception) {
+            AvatarMutationResult(false, message = "恢复默认头像异常：${e.localizedMessage ?: "网络不可达"}")
+        }
+    }
+
+    private fun parseAvatarMutationResponse(resp: AuthorizedResponse, actionLabel: String): AvatarMutationResult =
+        when (resp) {
+            is AuthorizedResponse.Failure -> AvatarMutationResult(false, message = resp.message)
+            is AuthorizedResponse.Http -> when {
+                resp.code == 401 -> {
+                    authStore.clear()
+                    AvatarMutationResult(false, message = "${actionLabel}失败：登录校验未通过 (HTTP 401)，请重新登录")
+                }
+                resp.code !in 200..299 -> {
+                    val obj = runCatching { gson.fromJson(resp.body, JsonObject::class.java) }.getOrNull()
+                    val serverMsg = obj?.optStringOrNull("message")
+                    AvatarMutationResult(false, message = serverMsg ?: "${actionLabel}失败 (HTTP ${resp.code})")
+                }
+                else -> {
+                    val obj = runCatching { gson.fromJson(resp.body, JsonObject::class.java) }.getOrNull()
+                    AvatarMutationResult(
+                        ok = true,
+                        applied = obj?.optBoolOrNull("applied") ?: true,
+                        reason = obj?.optStringOrNull("reason"),
+                        avatarSha256 = obj?.optStringOrNull("avatarSha256"),
+                        avatarRevision = obj?.optIntOrNull("avatarRevision"),
+                        message = "${actionLabel}成功"
+                    )
+                }
+            }
+        }
+
+    suspend fun downloadAvatar(baseUrl: String, ifNoneMatchSha256: String? = null): AvatarDownloadResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val cleanBase = baseUrl.trim().trimEnd('/')
+                val resp = executeAuthorizedBinaryRequest(
+                    cleanBase = cleanBase,
+                    notLoggedInMessage = "未登录云端账号",
+                    actionLabel = "下载头像"
+                ) { token ->
+                    Request.Builder()
+                        .url("$cleanBase/api/v1/profile/avatar")
+                        .header("Authorization", "Bearer $token")
+                        .apply {
+                            if (!ifNoneMatchSha256.isNullOrBlank()) {
+                                header("If-None-Match", "\"$ifNoneMatchSha256\"")
+                            }
+                        }
+                        .get()
+                        .build()
+                }
+                when (resp) {
+                    is AuthorizedBinaryResponse.Failure -> AvatarDownloadResult.Failure(resp.message)
+                    is AuthorizedBinaryResponse.Http -> when (resp.code) {
+                        304 -> AvatarDownloadResult.NotModified
+                        404 -> AvatarDownloadResult.NotFound
+                        401 -> {
+                            authStore.clear()
+                            AvatarDownloadResult.Failure("下载头像失败：登录校验未通过 (HTTP 401)")
+                        }
+                        in 200..299 -> AvatarDownloadResult.Downloaded(
+                            bytes = resp.bytes,
+                            sha256 = resp.etag?.trim('"')
+                        )
+                        else -> AvatarDownloadResult.Failure("下载头像失败 (HTTP ${resp.code})")
+                    }
+                }
+            } catch (e: Exception) {
+                AvatarDownloadResult.Failure("下载头像异常：${e.localizedMessage ?: "网络不可达"}")
+            }
+        }
 
     suspend fun pullSync(baseUrl: String, sinceMs: Long?): PullSyncResult = withContext(Dispatchers.IO) {
         try {
@@ -311,7 +568,19 @@ class CloudSyncClient internal constructor(
                             maxIntervalDays = s.optIntOrNull("maxIntervalDays"),
                             showPinyinByDefault = s.optBoolOrNull("showPinyinByDefault"),
                             parentLockEnabled = s.optBoolOrNull("parentLockEnabled"),
-                            ttsSpeed = s.optDoubleOrNull("ttsSpeed")?.toFloat()
+                            ttsSpeed = s.optDoubleOrNull("ttsSpeed")?.toFloat(),
+                            revision = s.optIntOrNull("revision")
+                        )
+                    }
+                    val pulledProfile = profileObj?.let { p ->
+                        PulledProfile(
+                            nickname = p.optStringOrNull("nickname"),
+                            profileRevision = p.optIntOrNull("profileRevision"),
+                            avatarSha256 = p.optStringOrNull("avatarSha256"),
+                            avatarRevision = p.optIntOrNull("avatarRevision"),
+                            totalStars = p.optIntOrNull("totalStars"),
+                            streakDays = p.optIntOrNull("streakDays"),
+                            lastActiveOn = p.optStringOrNull("lastActiveOn")
                         )
                     }
 
@@ -391,6 +660,7 @@ class CloudSyncClient internal constructor(
                         streakDays = profileObj?.optIntOrNull("streakDays"),
                         lastActiveOn = profileObj?.optStringOrNull("lastActiveOn"),
                         settings = pulledSettings,
+                        profile = pulledProfile,
                         poems = poems,
                         reviewLogs = reviewLogs
                     )
@@ -436,6 +706,43 @@ class CloudSyncClient internal constructor(
             resp.code to resp.body?.string().orEmpty()
         }
         return AuthorizedResponse.Http(retryResp.first, retryResp.second)
+    }
+
+    private fun executeAuthorizedBinaryRequest(
+        cleanBase: String,
+        notLoggedInMessage: String,
+        actionLabel: String,
+        buildRequest: (String) -> Request
+    ): AuthorizedBinaryResponse {
+        val initialTokens = authStore.read()
+        val initialAccess = initialTokens.accessToken
+        val token = if (!initialAccess.isNullOrBlank()) {
+            initialAccess
+        } else if (!initialTokens.refreshToken.isNullOrBlank()) {
+            when (val refreshed = refreshAccessToken(cleanBase, expectedUsedToken = null, actionLabel = actionLabel)) {
+                is RefreshResult.Success -> refreshed.accessToken
+                is RefreshResult.Failure -> return AuthorizedBinaryResponse.Failure(refreshed.message)
+            }
+        } else {
+            return AuthorizedBinaryResponse.Failure(notLoggedInMessage)
+        }
+
+        val firstResp = client.newCall(buildRequest(token)).execute().use { resp ->
+            Triple(resp.code, resp.body?.bytes() ?: ByteArray(0), resp.header("ETag"))
+        }
+        if (firstResp.first != 401) {
+            return AuthorizedBinaryResponse.Http(firstResp.first, firstResp.second, firstResp.third)
+        }
+
+        val nextToken = when (val refreshed = refreshAccessToken(cleanBase, expectedUsedToken = token, actionLabel = actionLabel)) {
+            is RefreshResult.Success -> refreshed.accessToken
+            is RefreshResult.Failure -> return AuthorizedBinaryResponse.Failure(refreshed.message)
+        }
+
+        val retryResp = client.newCall(buildRequest(nextToken)).execute().use { resp ->
+            Triple(resp.code, resp.body?.bytes() ?: ByteArray(0), resp.header("ETag"))
+        }
+        return AuthorizedBinaryResponse.Http(retryResp.first, retryResp.second, retryResp.third)
     }
 
     private fun refreshAccessToken(

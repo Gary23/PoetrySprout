@@ -10,7 +10,12 @@ export function generateRefreshToken() {
 }
 
 export async function registerAuthPlugin(app) {
-  const secret = process.env.JWT_SECRET || 'dev-poetry-jwt-secret-change-me';
+  const envSecret = process.env.JWT_SECRET?.trim();
+  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+  if (!envSecret && !isTestEnv) {
+    throw new Error('JWT_SECRET environment variable is required');
+  }
+  const secret = envSecret || 'test-poetry-jwt-secret';
 
   await app.register(fastifyJwt, {
     secret,

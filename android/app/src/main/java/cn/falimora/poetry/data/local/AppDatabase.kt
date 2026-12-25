@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [PoemEntity::class, ReviewLogEntity::class, AppSettingsEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(PoetryTypeConverters::class)
@@ -193,6 +193,54 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN settingsDirty INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN settingsUpdatedAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN settingsBaseRevision INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN profileDirty INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN profileUpdatedAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN profileBaseRevision INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN avatarLocalPath TEXT")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN avatarSha256 TEXT")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN avatarDirty INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN avatarUpdatedAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_settings ADD COLUMN avatarBaseRevision INTEGER NOT NULL DEFAULT 0")
+
+                val nowMs = System.currentTimeMillis()
+                // 若旧版已修改 7 个同步设置字段任一项，首次同步时以 baseRevision=0 快进上云，避免被服务端默认值覆盖
+                db.execSQL(
+                    """
+                    UPDATE app_settings
+                    SET settingsDirty = 1,
+                        settingsUpdatedAtMs = ?,
+                        settingsBaseRevision = 0
+                    WHERE dailyReviewCap != 6
+                       OR dayCutoffHour != 4
+                       OR ABS(targetRetention - 0.93) > 0.001
+                       OR maxIntervalDays != 180
+                       OR showPinyinByDefault != 1
+                       OR parentLockEnabled != 0
+                       OR ABS(ttsSpeed - 0.85) > 0.001
+                    """.trimIndent(),
+                    arrayOf<Any>(nowMs)
+                )
+                // 若旧版已修改孩子昵称（且非已同步过的云端注册默认值「小诗童」），首次同步时快进上云
+                db.execSQL(
+                    """
+                    UPDATE app_settings
+                    SET profileDirty = 1,
+                        profileUpdatedAtMs = ?,
+                        profileBaseRevision = 0
+                    WHERE TRIM(childNickname) != ''
+                      AND childNickname != '乐乐'
+                      AND NOT (childNickname = '小诗童' AND lastSyncAtMs IS NOT NULL)
+                    """.trimIndent(),
+                    arrayOf<Any>(nowMs)
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -202,7 +250,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "poetry_sprout.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }
