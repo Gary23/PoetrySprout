@@ -35,13 +35,20 @@ class ChildAvatarStorage(context: Context) : AvatarStorage {
     private val appContext = context.applicationContext
     private val avatarDir = File(appContext.filesDir, AVATAR_DIR_NAME)
 
+    private fun openUriStream(uri: Uri): java.io.InputStream? {
+        val resolver = appContext.contentResolver
+        return runCatching { resolver.openInputStream(uri) }.getOrNull()
+            ?: runCatching { resolver.openAssetFileDescriptor(uri, "r")?.createInputStream() }.getOrNull()
+    }
+
     override suspend fun saveFromPickedUri(uri: Uri): Result<SavedAvatar> = withContext(Dispatchers.IO) {
         runCatching {
-            val resolver = appContext.contentResolver
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { stream ->
+            val boundsStream = openUriStream(uri) ?: error("无法读取所选图片")
+            boundsStream.use { stream ->
+                // inJustDecodeBounds = true 时 decodeStream 固定返回 null，仅填充 outWidth/outHeight
                 BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: error("无法读取所选图片")
+            }
 
             val srcW = boundsOpts.outWidth
             val srcH = boundsOpts.outHeight
@@ -49,7 +56,7 @@ class ChildAvatarStorage(context: Context) : AvatarStorage {
                 error("图片格式不受支持或已损坏")
             }
 
-            val orientation = resolver.openInputStream(uri)?.use { stream ->
+            val orientation = openUriStream(uri)?.use { stream ->
                 runCatching {
                     ExifInterface(stream).getAttributeInt(
                         ExifInterface.TAG_ORIENTATION,
@@ -63,7 +70,8 @@ class ChildAvatarStorage(context: Context) : AvatarStorage {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val sampledBitmap = resolver.openInputStream(uri)?.use { stream ->
+            val decodeStream = openUriStream(uri) ?: error("无法读取所选图片")
+            val sampledBitmap = decodeStream.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: error("解码图片失败")
 
