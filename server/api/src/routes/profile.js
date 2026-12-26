@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { detectImageMime } from '../domain/imageInspector.js';
 import {
   ValidationError,
   clampClientTimestamp,
@@ -8,32 +9,6 @@ import {
 
 const MAX_AVATAR_BYTES = 256 * 1024;
 const AVATAR_BODY_LIMIT_BYTES = 300 * 1024;
-
-function detectImageMime(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return 'image/png';
-  }
-  if (
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return 'image/webp';
-  }
-  return null;
-}
 
 function parseOptionalIntHeader(val) {
   if (val === undefined || val === null || val === '') return -1;

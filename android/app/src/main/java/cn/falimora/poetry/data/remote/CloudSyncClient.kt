@@ -91,6 +91,37 @@ sealed class AvatarDownloadResult {
     data class Failure(val message: String) : AvatarDownloadResult()
 }
 
+data class IllustrationManifestFrameDto(
+    val sceneIndex: Int,
+    val lineIndex: Int,
+    val captionText: String,
+    val sha256: String,
+    val mimeType: String,
+    val sizeBytes: Int,
+    val width: Int,
+    val height: Int
+)
+
+data class IllustrationManifestSetDto(
+    val presetCode: String,
+    val manifestVersion: Int,
+    val frames: List<IllustrationManifestFrameDto>
+)
+
+sealed class IllustrationManifestResult {
+    data class Success(val etag: String?, val sets: List<IllustrationManifestSetDto>) : IllustrationManifestResult()
+    object NotModified : IllustrationManifestResult()
+    object NotFound : IllustrationManifestResult()
+    data class Failure(val message: String) : IllustrationManifestResult()
+}
+
+sealed class IllustrationDownloadResult {
+    data class Downloaded(val bytes: ByteArray, val sha256: String?) : IllustrationDownloadResult()
+    object NotModified : IllustrationDownloadResult()
+    object NotFound : IllustrationDownloadResult()
+    data class Failure(val message: String) : IllustrationDownloadResult()
+}
+
 internal data class CloudAuthTokens(
     val accessToken: String?,
     val refreshToken: String?,
@@ -527,6 +558,125 @@ class CloudSyncClient internal constructor(
                 AvatarDownloadResult.Failure("下载头像异常：${e.localizedMessage ?: "网络不可达"}")
             }
         }
+
+    suspend fun fetchIllustrationManifest(
+        baseUrl: String,
+        ifNoneMatch: String? = null
+    ): IllustrationManifestResult = withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val resp = executeAuthorizedRequest(
+                cleanBase = cleanBase,
+                notLoggedInMessage = "未登录云端账号",
+                actionLabel = "拉取绘本清单"
+            ) { token ->
+                Request.Builder()
+                    .url("$cleanBase/api/v1/illustrations/manifest")
+                    .header("Authorization", "Bearer $token")
+                    .apply {
+                        if (!ifNoneMatch.isNullOrBlank()) {
+                            header("If-None-Match", "\"${ifNoneMatch.trim('"')}\"")
+                        }
+                    }
+                    .get()
+                    .build()
+            }
+            when (resp) {
+                is AuthorizedResponse.Failure -> IllustrationManifestResult.Failure(resp.message)
+                is AuthorizedResponse.Http -> when (resp.code) {
+                    304 -> IllustrationManifestResult.NotModified
+                    404 -> IllustrationManifestResult.NotFound
+                    401 -> {
+                        authStore.clear()
+                        IllustrationManifestResult.Failure("拉取绘本清单失败：登录校验未通过 (HTTP 401)")
+                    }
+                    in 200..299 -> {
+                        val root = JsonParser.parseString(resp.body).asJsonObject
+                        val etag = root.optStringOrNull("manifestEtag")
+                        val sets = mutableListOf<IllustrationManifestSetDto>()
+                        root.getAsJsonArray("sets")?.forEach { setEl ->
+                            val sObj = setEl.asJsonObject
+                            val presetCode = sObj.optStringOrNull("presetCode") ?: return@forEach
+                            val manifestVersion = sObj.optIntOrNull("manifestVersion") ?: 1
+                            val frames = mutableListOf<IllustrationManifestFrameDto>()
+                            sObj.getAsJsonArray("frames")?.forEach { frameEl ->
+                                val fObj = frameEl.asJsonObject
+                                val sha = fObj.optStringOrNull("sha256") ?: return@forEach
+                                frames.add(
+                                    IllustrationManifestFrameDto(
+                                        sceneIndex = fObj.optIntOrNull("sceneIndex") ?: 0,
+                                        lineIndex = fObj.optIntOrNull("lineIndex") ?: 0,
+                                        captionText = fObj.optStringOrNull("captionText").orEmpty(),
+                                        sha256 = sha,
+                                        mimeType = fObj.optStringOrNull("mimeType") ?: "image/jpeg",
+                                        sizeBytes = fObj.optIntOrNull("sizeBytes") ?: 0,
+                                        width = fObj.optIntOrNull("width") ?: 0,
+                                        height = fObj.optIntOrNull("height") ?: 0
+                                    )
+                                )
+                            }
+                            sets.add(
+                                IllustrationManifestSetDto(
+                                    presetCode = presetCode,
+                                    manifestVersion = manifestVersion,
+                                    frames = frames
+                                )
+                            )
+                        }
+                        IllustrationManifestResult.Success(etag = etag, sets = sets)
+                    }
+                    else -> IllustrationManifestResult.Failure("拉取绘本清单失败 (HTTP ${resp.code})")
+                }
+            }
+        } catch (e: Exception) {
+            IllustrationManifestResult.Failure("拉取绘本清单异常：${e.localizedMessage ?: "网络不可达"}")
+        }
+    }
+
+    suspend fun downloadIllustrationFrame(
+        baseUrl: String,
+        presetCode: String,
+        sceneIndex: Int,
+        ifNoneMatchSha256: String? = null
+    ): IllustrationDownloadResult = withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val resp = executeAuthorizedBinaryRequest(
+                cleanBase = cleanBase,
+                notLoggedInMessage = "未登录云端账号",
+                actionLabel = "下载绘本图片"
+            ) { token ->
+                Request.Builder()
+                    .url("$cleanBase/api/v1/illustrations/$presetCode/$sceneIndex")
+                    .header("Authorization", "Bearer $token")
+                    .apply {
+                        if (!ifNoneMatchSha256.isNullOrBlank()) {
+                            header("If-None-Match", "\"${ifNoneMatchSha256.trim('"')}\"")
+                        }
+                    }
+                    .get()
+                    .build()
+            }
+            when (resp) {
+                is AuthorizedBinaryResponse.Failure -> IllustrationDownloadResult.Failure(resp.message)
+                is AuthorizedBinaryResponse.Http -> when (resp.code) {
+                    304 -> IllustrationDownloadResult.NotModified
+                    404 -> IllustrationDownloadResult.NotFound
+                    401 -> {
+                        authStore.clear()
+                        IllustrationDownloadResult.Failure("下载绘本图片失败：登录校验未通过 (HTTP 401)")
+                    }
+                    in 200..299 -> IllustrationDownloadResult.Downloaded(
+                        bytes = resp.bytes,
+                        sha256 = resp.etag?.trim('"')
+                    )
+                    else -> IllustrationDownloadResult.Failure("下载绘本图片失败 (HTTP ${resp.code})")
+                }
+            }
+        } catch (e: Exception) {
+            IllustrationDownloadResult.Failure("下载绘本图片异常：${e.localizedMessage ?: "网络不可达"}")
+        }
+    }
 
     suspend fun pullSync(baseUrl: String, sinceMs: Long?): PullSyncResult = withContext(Dispatchers.IO) {
         try {

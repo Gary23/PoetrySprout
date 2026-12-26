@@ -3,12 +3,15 @@ package cn.falimora.poetry.data.repository
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.AvatarStorage
 import cn.falimora.poetry.data.local.ChildProfileValidator
+import cn.falimora.poetry.data.local.IllustrationStorage
 import cn.falimora.poetry.data.local.NicknameValidation
 import cn.falimora.poetry.data.local.PoemEntity
+import cn.falimora.poetry.data.local.PoemIllustrationEntity
 import cn.falimora.poetry.data.local.ReviewLogEntity
 import cn.falimora.poetry.data.local.SavedAvatar
 import cn.falimora.poetry.data.remote.AvatarDownloadResult
 import cn.falimora.poetry.data.remote.CloudSyncClient
+import cn.falimora.poetry.data.remote.IllustrationManifestResult
 import cn.falimora.poetry.data.remote.SyncResult
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -25,12 +28,20 @@ internal interface SyncLocalStore {
     suspend fun upsertLogs(logs: List<ReviewLogEntity>)
     suspend fun markLogReverted(clientEventId: String, revertedAtMs: Long)
     suspend fun <T> inTransaction(block: suspend () -> T): T
+
+    // 古诗绘本清单本地存储操作（默认空实现以保持非绘本单测精简）
+    suspend fun getAllIllustrations(): List<PoemIllustrationEntity> = emptyList()
+    suspend fun upsertIllustrations(items: List<PoemIllustrationEntity>) {}
+    suspend fun deleteExcessIllustrationFrames(presetCode: String, frameCount: Int) {}
+    suspend fun deleteIllustrationsOutsidePresetCodes(activePresetCodes: List<String>) {}
+    suspend fun deleteAllIllustrations() {}
 }
 
 internal class PoetrySyncEngine(
     private val store: SyncLocalStore,
     private val cloudClient: CloudSyncClient,
     private val avatarStorage: AvatarStorage,
+    private val illustrationStorage: IllustrationStorage? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private fun monotonicNow(prevMs: Long): Long = maxOf(clockMs(), prevMs + 1L)
@@ -129,7 +140,13 @@ internal class PoetrySyncEngine(
         store.inTransaction {
             val current = store.getSettings()
             if (current.serverBaseUrl != trimmed) {
-                store.saveSettings(current.copy(serverBaseUrl = trimmed))
+                store.saveSettings(
+                    current.copy(
+                        serverBaseUrl = trimmed,
+                        illustrationManifestEtag = null
+                    )
+                )
+                store.deleteAllIllustrations()
             }
         }
     }
@@ -143,9 +160,11 @@ internal class PoetrySyncEngine(
                     lastSyncAtMs = null,
                     settingsBaseRevision = 0,
                     profileBaseRevision = 0,
-                    avatarBaseRevision = 0
+                    avatarBaseRevision = 0,
+                    illustrationManifestEtag = null
                 )
             )
+            store.deleteAllIllustrations()
         }
     }
 
@@ -333,6 +352,8 @@ internal class PoetrySyncEngine(
         val finalSettings = store.getSettings()
         avatarStorage.cleanupUnusedFiles(finalSettings.avatarLocalPath)
 
+        syncIllustrationManifest(finalSettings)
+
         return SyncResult(
             ok = true,
             message = "同步完成：推送 ${pushRes.pushedEvents} 条，拉取 $pulledPoemsCount 首诗",
@@ -343,6 +364,79 @@ internal class PoetrySyncEngine(
             settingsResult = effectiveSettingsResult,
             profileResult = pushRes.profileResult
         )
+    }
+
+    private suspend fun syncIllustrationManifest(settings: AppSettingsEntity) {
+        val storage = illustrationStorage ?: return
+        when (val res = cloudClient.fetchIllustrationManifest(settings.serverBaseUrl, settings.illustrationManifestEtag)) {
+            IllustrationManifestResult.NotModified -> Unit
+            IllustrationManifestResult.NotFound -> {
+                store.inTransaction {
+                    val cur = store.getSettings()
+                    if (cur.illustrationManifestEtag != null) {
+                        store.saveSettings(cur.copy(illustrationManifestEtag = null))
+                    }
+                    store.deleteAllIllustrations()
+                }
+            }
+            is IllustrationManifestResult.Failure -> Unit
+            is IllustrationManifestResult.Success -> {
+                val validLocalPaths = store.inTransaction {
+                    val existingMap = store.getAllIllustrations()
+                        .associateBy { it.presetCode to it.sceneIndex }
+
+                    if (res.sets.isEmpty()) {
+                        store.deleteAllIllustrations()
+                        val cur = store.getSettings()
+                        store.saveSettings(cur.copy(illustrationManifestEtag = res.etag))
+                        emptySet()
+                    } else {
+                        val toUpsert = ArrayList<PoemIllustrationEntity>()
+                        val validPaths = HashSet<String>()
+                        val activeCodes = ArrayList<String>(res.sets.size)
+
+                        for (set in res.sets) {
+                            activeCodes.add(set.presetCode)
+                            for (frame in set.frames) {
+                                val old = existingMap[set.presetCode to frame.sceneIndex]
+                                val keptLocalPath = if (old != null && old.sha256 == frame.sha256 && old.localPath != null) {
+                                    validPaths.add(old.localPath)
+                                    old.localPath
+                                } else {
+                                    null
+                                }
+                                toUpsert.add(
+                                    PoemIllustrationEntity(
+                                        presetCode = set.presetCode,
+                                        sceneIndex = frame.sceneIndex,
+                                        lineIndex = frame.lineIndex,
+                                        captionText = frame.captionText,
+                                        sha256 = frame.sha256,
+                                        mimeType = frame.mimeType,
+                                        sizeBytes = frame.sizeBytes,
+                                        width = frame.width,
+                                        height = frame.height,
+                                        manifestVersion = set.manifestVersion,
+                                        localPath = keptLocalPath
+                                    )
+                                )
+                            }
+                            store.deleteExcessIllustrationFrames(set.presetCode, set.frames.size)
+                        }
+                        if (toUpsert.isNotEmpty()) {
+                            store.upsertIllustrations(toUpsert)
+                        }
+                        if (activeCodes.isNotEmpty()) {
+                            store.deleteIllustrationsOutsidePresetCodes(activeCodes)
+                        }
+                        val cur = store.getSettings()
+                        store.saveSettings(cur.copy(illustrationManifestEtag = res.etag))
+                        validPaths
+                    }
+                }
+                storage.cleanupUnusedFiles(validLocalPaths)
+            }
+        }
     }
 
     /**

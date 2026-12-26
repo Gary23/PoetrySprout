@@ -179,3 +179,49 @@ model UserSetting {
   clientUpdatedAt     DateTime?
   updatedAt           DateTime  @updatedAt
 }
+
+model IllustrationBlob {
+  sha256      String   @id
+  mimeType    String
+  sizeBytes   Int
+  width       Int
+  height      Int
+  storagePath String
+  createdAt   DateTime @default(now())
+
+  frames      PoemIllustrationFrame[]
+}
+
+model PoemIllustrationSet {
+  id              String                  @id @default(cuid())
+  scope           String                  @default("PRESET")
+  presetCode      String?                 @unique
+  poemId          String?                 @unique
+  manifestVersion Int                     @default(1)
+  frameCount      Int
+  contentHash     String
+  styleTag        String?
+  publishedAt     DateTime                @default(now())
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  frames          PoemIllustrationFrame[]
+
+  @@index([scope, updatedAt])
+}
+
+model PoemIllustrationFrame {
+  id          String              @id @default(cuid())
+  setId       String
+  set         PoemIllustrationSet @relation(fields: [setId], references: [id], onDelete: Cascade)
+  sceneIndex  Int
+  lineIndex   Int
+  captionText String
+  blobSha256  String
+  blob        IllustrationBlob    @relation(fields: [blobSha256], references: [sha256], onDelete: Restrict)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@unique([setId, sceneIndex])
+  @@index([blobSha256])
+}

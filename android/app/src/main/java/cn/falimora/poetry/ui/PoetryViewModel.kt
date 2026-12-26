@@ -20,10 +20,12 @@ import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.IndexedPresetPoem
 import cn.falimora.poetry.data.local.NicknameValidation
 import cn.falimora.poetry.data.local.PoemEntity
+import cn.falimora.poetry.data.local.PoemIllustrationEntity
 import cn.falimora.poetry.data.local.PresetPoem
 import cn.falimora.poetry.data.local.ReviewLogEntity
 import cn.falimora.poetry.data.repository.PoetryRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -947,6 +950,19 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _syncing.value = false
             }
+        }
+    }
+
+    fun observePoemIllustrations(presetCode: String): Flow<List<PoemIllustrationEntity>> =
+        repository.observePoemIllustrations(presetCode)
+
+    fun resolveIllustrationFile(localPath: String?): File? =
+        repository.resolveIllustrationFile(localPath)
+
+    fun ensureIllustrationsReady(presetCode: String?) {
+        if (presetCode.isNullOrBlank()) return
+        viewModelScope.launch {
+            repository.ensurePoemIllustrationsCached(presetCode)
         }
     }
 

@@ -1,7 +1,9 @@
 package cn.falimora.poetry.data.local
 
+import androidx.annotation.Keep
 import androidx.compose.runtime.Immutable
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
 import cn.falimora.poetry.BuildConfig
@@ -146,7 +148,31 @@ data class AppSettingsEntity(
     val avatarSha256: String? = null,
     val avatarDirty: Boolean = false,
     val avatarUpdatedAtMs: Long = 0L,
-    val avatarBaseRevision: Int = 0
+    val avatarBaseRevision: Int = 0,
+
+    // v6 新增：古诗绘本清单 ETag（纯本机同步游标）
+    val illustrationManifestEtag: String? = null
+)
+
+@Keep
+@Immutable
+@Entity(
+    tableName = "poem_illustrations",
+    primaryKeys = ["presetCode", "sceneIndex"],
+    indices = [Index(value = ["presetCode"])]
+)
+data class PoemIllustrationEntity(
+    val presetCode: String,
+    val sceneIndex: Int,
+    val lineIndex: Int,
+    val captionText: String,
+    val sha256: String,
+    val mimeType: String,
+    val sizeBytes: Int,
+    val width: Int,
+    val height: Int,
+    val manifestVersion: Int,
+    val localPath: String? = null
 )
 
 class PoetryTypeConverters {

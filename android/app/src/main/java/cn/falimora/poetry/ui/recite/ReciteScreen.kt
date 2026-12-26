@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -34,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,6 +91,7 @@ fun ReciteScreen(
     route: ReciteRoute,
     session: ReciteSessionState,
     speakingLineIndex: Int,
+    illustrations: List<ResolvedIllustrationFrame> = emptyList(),
     onSwitchPoem: (String) -> Unit,
     onExitRecite: () -> Unit,
     onSetAssistMode: (AssistMode) -> Unit,
@@ -127,6 +130,8 @@ fun ReciteScreen(
     var showTranslationDialog by remember(poem.id) { mutableStateOf(false) }
     var showRankDialog by remember(poem.id) { mutableStateOf(false) }
     var showForgotModal by remember(poem.id) { mutableStateOf(false) }
+    var showIllustrationModal by remember(poem.id) { mutableStateOf(false) }
+    var modalInitialIndex by remember(poem.id) { mutableIntStateOf(0) }
     var pendingParentConfirm by remember(poem.id) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
     val backButtonLabel = when (route.originTab) {
@@ -529,14 +534,38 @@ fun ReciteScreen(
             }
 
             // 右侧成长印记与打卡/结算区（weight 1f）
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                    .fillMaxHeight()
             ) {
-                Spacer(Modifier.fillMaxHeight(0.25f))
-                // 成长印记卡（可点击查看图鉴说明）
+                val rightColWidth = maxWidth
+                val rightColHeight = maxHeight
+
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    if (illustrations.isEmpty()) {
+                        Spacer(Modifier.fillMaxHeight(0.25f))
+                    } else {
+                        val maxCardHeight = (rightColHeight * 0.31f).coerceIn(120.dp, 210.dp)
+                        val cardWidth = minOf(rightColWidth, maxCardHeight * 16f / 9f)
+                        val cardHeight = cardWidth * 9f / 16f
+                        PoemIllustrationMiniCard(
+                            poemId = poem.id,
+                            readyFrames = illustrations,
+                            cardWidth = cardWidth,
+                            cardHeight = cardHeight,
+                            isModalOpen = showIllustrationModal,
+                            onOpenModal = { idx ->
+                                modalInitialIndex = idx
+                                showIllustrationModal = true
+                            },
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
+                    }
+                    // 成长印记卡（可点击查看图鉴说明）
                 val rankInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
@@ -924,7 +953,20 @@ fun ReciteScreen(
                     SparkCelebrationOverlay(triggerKey = completion)
                 }
             }
+            }
         }
+    }
+
+    if (showIllustrationModal && illustrations.isNotEmpty()) {
+        PoemIllustrationModal(
+            poem = poem,
+            readyFrames = illustrations,
+            initialIndex = modalInitialIndex,
+            assistMode = assistMode,
+            completionState = session.completionState,
+            showPinyin = showPinyin,
+            onDismiss = { showIllustrationModal = false }
+        )
     }
 
     if (showRankDialog) {

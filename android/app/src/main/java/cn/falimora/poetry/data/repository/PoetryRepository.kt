@@ -16,23 +16,35 @@ import cn.falimora.poetry.core.pinyin.PinyinHelper
 import cn.falimora.poetry.data.local.AppDatabase
 import cn.falimora.poetry.data.local.AppSettingsEntity
 import cn.falimora.poetry.data.local.ChildAvatarStorage
+import cn.falimora.poetry.data.local.IllustrationStorage
 import cn.falimora.poetry.data.local.IndexedPresetPoem
 import cn.falimora.poetry.data.local.NicknameValidation
 import cn.falimora.poetry.data.local.PoemEntity
+import cn.falimora.poetry.data.local.PoemIllustrationEntity
+import cn.falimora.poetry.data.local.PoemIllustrationStorage
 import cn.falimora.poetry.data.local.PresetCatalogLoader
 import cn.falimora.poetry.data.local.PresetPoem
 import cn.falimora.poetry.data.local.ReviewLogEntity
 import cn.falimora.poetry.data.local.SavedAvatar
 import cn.falimora.poetry.data.remote.AuthResult
 import cn.falimora.poetry.data.remote.CloudSyncClient
+import cn.falimora.poetry.data.remote.IllustrationDownloadResult
 import cn.falimora.poetry.data.remote.SyncResult
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class PoetryRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -40,8 +52,11 @@ class PoetryRepository(context: Context) {
     private val poemDao = db.poemDao()
     private val logDao = db.reviewLogDao()
     private val settingsDao = db.appSettingsDao()
+    private val illustrationDao = db.poemIllustrationDao()
     private val cloudClient = CloudSyncClient(appContext)
     private val avatarStorage = ChildAvatarStorage(appContext)
+    private val illustrationStorage: IllustrationStorage = PoemIllustrationStorage(appContext)
+    private val inFlightIllustrationJobs = ConcurrentHashMap<String, Job>()
     private val gson = Gson()
 
     private val localStore = object : SyncLocalStore {
@@ -57,12 +72,24 @@ class PoetryRepository(context: Context) {
         override suspend fun markLogReverted(clientEventId: String, revertedAtMs: Long) =
             logDao.markRevertedByClientEventId(clientEventId, revertedAtMs)
         override suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction { block() }
+
+        override suspend fun getAllIllustrations(): List<PoemIllustrationEntity> = illustrationDao.getAll()
+        override suspend fun upsertIllustrations(items: List<PoemIllustrationEntity>) = illustrationDao.upsertAll(items)
+        override suspend fun deleteExcessIllustrationFrames(presetCode: String, frameCount: Int) =
+            illustrationDao.deleteExcessFrames(presetCode, frameCount)
+        override suspend fun deleteIllustrationsOutsidePresetCodes(activePresetCodes: List<String>) {
+            if (activePresetCodes.isNotEmpty()) {
+                illustrationDao.deleteOutsidePresetCodes(activePresetCodes)
+            }
+        }
+        override suspend fun deleteAllIllustrations() = illustrationDao.deleteAll()
     }
 
     private val syncEngine = PoetrySyncEngine(
         store = localStore,
         cloudClient = cloudClient,
-        avatarStorage = avatarStorage
+        avatarStorage = avatarStorage,
+        illustrationStorage = illustrationStorage
     )
 
     suspend fun loadPresetCatalog(): List<IndexedPresetPoem> = withContext(Dispatchers.IO) {
@@ -460,4 +487,119 @@ class PoetryRepository(context: Context) {
 
     /** 先推后拉双端同步闭环 */
     suspend fun syncNow(): SyncResult = syncEngine.syncNow()
+
+    // 古诗绘本本地监听与按需缓存
+    fun observePoemIllustrations(presetCode: String): Flow<List<PoemIllustrationEntity>> =
+        illustrationDao.observeByPresetCode(presetCode)
+
+    fun resolveIllustrationFile(localPath: String?): File? =
+        illustrationStorage.resolveFile(localPath)
+
+    suspend fun ensurePoemIllustrationsCached(presetCode: String) {
+        val existingJob = inFlightIllustrationJobs[presetCode]
+        if (existingJob != null && existingJob.isActive) {
+            existingJob.join()
+            return
+        }
+        coroutineScope {
+            val job = coroutineContext[Job]!!
+            val prev = inFlightIllustrationJobs.putIfAbsent(presetCode, job)
+            if (prev != null && prev.isActive) {
+                prev.join()
+                return@coroutineScope
+            }
+            if (prev != null) {
+                inFlightIllustrationJobs[presetCode] = job
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    downloadMissingIllustrations(presetCode)
+                }
+            } finally {
+                inFlightIllustrationJobs.remove(presetCode, job)
+            }
+        }
+    }
+
+    private suspend fun downloadMissingIllustrations(presetCode: String) {
+        val frames = illustrationDao.getByPresetCode(presetCode)
+        if (frames.isEmpty()) return
+
+        val protectedPaths = ConcurrentHashMap.newKeySet<String>()
+        val missing = mutableListOf<PoemIllustrationEntity>()
+
+        for (frame in frames) {
+            val validFile = illustrationStorage.resolveFile(frame.localPath)
+            if (validFile != null && frame.localPath != null) {
+                illustrationStorage.touchFile(frame.localPath)
+                protectedPaths.add(frame.localPath)
+            } else {
+                if (frame.localPath != null) {
+                    illustrationDao.updateLocalPathIfShaMatches(presetCode, frame.sceneIndex, frame.sha256, null)
+                }
+                missing.add(frame)
+            }
+        }
+
+        if (missing.isEmpty() || !cloudClient.isLoggedIn()) return
+
+        val baseUrl = getSettings().serverBaseUrl
+        val consecutiveFailures = AtomicInteger(0)
+
+        suspend fun fetchSingleFrame(frame: PoemIllustrationEntity) {
+            if (consecutiveFailures.get() >= 2) return
+            val dl = cloudClient.downloadIllustrationFrame(baseUrl, presetCode, frame.sceneIndex)
+            when (dl) {
+                is IllustrationDownloadResult.Downloaded -> {
+                    consecutiveFailures.set(0)
+                    val saved = illustrationStorage.saveRemoteBytes(
+                        presetCode = presetCode,
+                        sceneIndex = frame.sceneIndex,
+                        bytes = dl.bytes,
+                        expectedSha256 = frame.sha256,
+                        mimeType = frame.mimeType
+                    ) ?: return
+                    protectedPaths.add(saved.relativePath)
+                    try {
+                        illustrationDao.updateLocalPathIfShaMatches(
+                            presetCode = presetCode,
+                            sceneIndex = frame.sceneIndex,
+                            sha256 = frame.sha256,
+                            localPath = saved.relativePath
+                        )
+                    } finally {
+                        illustrationStorage.unmarkInFlight(saved.relativePath)
+                    }
+                }
+                is IllustrationDownloadResult.Failure -> {
+                    consecutiveFailures.incrementAndGet()
+                }
+                IllustrationDownloadResult.NotFound,
+                IllustrationDownloadResult.NotModified -> Unit
+            }
+        }
+
+        // 首帧优先下载使右栏小窗最快出图，其余分镜限流并发下载
+        val first = missing.first()
+        fetchSingleFrame(first)
+
+        val rest = missing.drop(1)
+        if (rest.isNotEmpty() && consecutiveFailures.get() < 2) {
+            val semaphore = Semaphore(2)
+            coroutineScope {
+                rest.map { frame ->
+                    async {
+                        semaphore.withPermit {
+                            fetchSingleFrame(frame)
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        val evicted = illustrationStorage.trimToQuota(protectedRelativePaths = protectedPaths)
+        if (evicted.isNotEmpty()) {
+            illustrationDao.clearLocalPaths(evicted)
+        }
+    }
 }

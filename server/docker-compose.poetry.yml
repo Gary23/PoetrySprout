@@ -13,6 +13,9 @@ services:
       - .env.poetry
     environment:
       TZ: Asia/Shanghai
+      ILLUSTRATIONS_STORAGE_DIR: /app/data/illustrations
+    volumes:
+      - ./data/poetry-illustrations:/app/data/illustrations
     expose:
       - "3001"
     logging:

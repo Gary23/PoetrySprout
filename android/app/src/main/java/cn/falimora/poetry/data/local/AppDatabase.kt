@@ -9,8 +9,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [PoemEntity::class, ReviewLogEntity::class, AppSettingsEntity::class],
-    version = 5,
+    entities = [
+        PoemEntity::class,
+        ReviewLogEntity::class,
+        AppSettingsEntity::class,
+        PoemIllustrationEntity::class
+    ],
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(PoetryTypeConverters::class)
@@ -18,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun poemDao(): PoemDao
     abstract fun reviewLogDao(): ReviewLogDao
     abstract fun appSettingsDao(): AppSettingsDao
+    abstract fun poemIllustrationDao(): PoemIllustrationDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -241,6 +247,35 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS poem_illustrations (
+                        presetCode TEXT NOT NULL,
+                        sceneIndex INTEGER NOT NULL,
+                        lineIndex INTEGER NOT NULL,
+                        captionText TEXT NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        mimeType TEXT NOT NULL,
+                        sizeBytes INTEGER NOT NULL,
+                        width INTEGER NOT NULL,
+                        height INTEGER NOT NULL,
+                        manifestVersion INTEGER NOT NULL,
+                        localPath TEXT,
+                        PRIMARY KEY(presetCode, sceneIndex)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_poem_illustrations_presetCode ON poem_illustrations(presetCode)"
+                )
+                db.execSQL(
+                    "ALTER TABLE app_settings ADD COLUMN illustrationManifestEtag TEXT"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -250,7 +285,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "poetry_sprout.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

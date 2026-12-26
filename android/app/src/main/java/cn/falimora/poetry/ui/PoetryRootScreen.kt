@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,11 +43,15 @@ import cn.falimora.poetry.ui.home.HomeScreen
 import cn.falimora.poetry.ui.parent.ParentSpaceScreen
 import cn.falimora.poetry.ui.ranks.RankGuideScreen
 import cn.falimora.poetry.ui.recite.ReciteScreen
+import cn.falimora.poetry.ui.recite.ResolvedIllustrationFrame
 import cn.falimora.poetry.ui.theme.LocalReducedMotion
 import cn.falimora.poetry.ui.theme.PoetryColors
 import cn.falimora.poetry.ui.theme.isSystemReducedMotion
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PoetryRootScreen(viewModel: PoetryViewModel) {
@@ -190,12 +195,36 @@ private fun ReciteRouteContent(
         }
     }
 
+    val presetCode = poem?.presetCode?.takeIf { it.isNotBlank() }
+    val rawIllustrations by remember(presetCode) {
+        if (presetCode == null) flowOf(emptyList())
+        else viewModel.observePoemIllustrations(presetCode)
+    }.collectAsState(initial = emptyList())
+
+    LaunchedEffect(presetCode, uiState.settings.illustrationManifestEtag) {
+        viewModel.ensureIllustrationsReady(presetCode)
+    }
+
+    val readyIllustrations by produceState<List<ResolvedIllustrationFrame>>(
+        initialValue = emptyList(),
+        key1 = presetCode,
+        key2 = rawIllustrations
+    ) {
+        value = withContext(Dispatchers.IO) {
+            rawIllustrations.mapNotNull { item ->
+                val file = viewModel.resolveIllustrationFile(item.localPath) ?: return@mapNotNull null
+                ResolvedIllustrationFrame(entity = item, file = file)
+            }
+        }
+    }
+
     ReciteScreen(
         poem = poem,
         uiState = uiState,
         route = route,
         session = activeSessionFor(reciteSession, route.poemId) ?: ReciteSessionState(poemId = route.poemId),
         speakingLineIndex = speakingLine,
+        illustrations = readyIllustrations,
         onSwitchPoem = viewModel::switchRecitePoemInRun,
         onExitRecite = viewModel::exitRecite,
         onSetAssistMode = viewModel::setAssistMode,

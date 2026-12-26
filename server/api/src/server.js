@@ -10,6 +10,7 @@ import { reviewRoutes } from './routes/reviews.js';
 import { syncRoutes } from './routes/sync.js';
 import { statsRoutes } from './routes/stats.js';
 import { profileRoutes } from './routes/profile.js';
+import { illustrationsRoutes } from './routes/illustrations.js';
 
 export async function buildApp({ prisma = createPrismaClient(), logger = true } = {}) {
   const app = Fastify({ logger });
@@ -26,6 +27,7 @@ export async function buildApp({ prisma = createPrismaClient(), logger = true } 
   await app.register(syncRoutes);
   await app.register(statsRoutes);
   await app.register(profileRoutes);
+  await app.register(illustrationsRoutes);
 
   return app;
 }
