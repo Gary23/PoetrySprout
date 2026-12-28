@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,12 +45,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +81,7 @@ import cn.falimora.poetry.ui.theme.LocalReducedMotion
 import cn.falimora.poetry.ui.theme.PoetryColors
 import cn.falimora.poetry.ui.theme.pressFeedback
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import java.io.File
 
 data class ResolvedIllustrationFrame(
@@ -136,8 +142,10 @@ private fun IllustrationAsyncImage(
     }
 }
 
+private const val MINI_CARD_LOOP_MULTIPLIER = 400
+
 /**
- * 背诵页右栏顶部 16:9 绘本小窗（全程纯无字画面，与朗读完全独立）。
+ * 背诵页右栏顶部 16:9 绘本小窗（全程纯无字画面，支持左右滑动切图与自动轮播，与朗读完全独立）。
  */
 @Composable
 fun PoemIllustrationMiniCard(
@@ -152,129 +160,169 @@ fun PoemIllustrationMiniCard(
     if (readyFrames.isEmpty()) return
 
     val reducedMotion = LocalReducedMotion.current
-    var currentIndex by remember(poemId) { mutableIntStateOf(0) }
-    val safeIndex = currentIndex.coerceIn(0, readyFrames.lastIndex)
-    val kenBurnsScale = remember(poemId) { Animatable(1.0f) }
+    val canLoop = readyFrames.size > 1
+    val pageCount = if (canLoop) readyFrames.size * MINI_CARD_LOOP_MULTIPLIER else 1
+    val initialPage = if (canLoop) readyFrames.size * (MINI_CARD_LOOP_MULTIPLIER / 2) else 0
 
-    LaunchedEffect(poemId, readyFrames.size, isModalOpen, reducedMotion) {
-        if (reducedMotion || isModalOpen) {
-            kenBurnsScale.snapTo(1.0f)
-            return@LaunchedEffect
+    key(poemId, readyFrames.size) {
+        val pagerState = rememberPagerState(
+            initialPage = initialPage,
+            pageCount = { pageCount }
+        )
+        val safeIndex = if (canLoop) {
+            ((pagerState.currentPage % readyFrames.size) + readyFrames.size) % readyFrames.size
+        } else {
+            0
         }
-        while (true) {
-            kenBurnsScale.snapTo(1.0f)
-            kenBurnsScale.animateTo(
-                targetValue = 1.06f,
-                animationSpec = tween(durationMillis = 5000, easing = LinearEasing)
-            )
-            if (readyFrames.size > 1) {
-                currentIndex = (currentIndex + 1) % readyFrames.size
+        val kenBurnsScale = remember(poemId) { Animatable(1.0f) }
+        var manualDragSignal by remember(poemId) { mutableIntStateOf(0) }
+
+        LaunchedEffect(pagerState) {
+            pagerState.interactionSource.interactions.collect { interaction ->
+                if (interaction is DragInteraction.Start) {
+                    manualDragSignal += 1
+                }
             }
         }
-    }
 
-    val interactionSource = remember { MutableInteractionSource() }
-
-    Box(
-        modifier = modifier
-            .width(cardWidth)
-            .height(cardHeight)
-            .clip(RoundedCornerShape(18.dp))
-            .background(PoetryColors.SeaDeep)
-            .border(1.5.dp, PoetryColors.XuanFrame.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
-            .pressFeedback(interactionSource)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button
-            ) { onOpenModal(safeIndex) }
-            .semantics { contentDescription = "诗意绘本小窗，点击放大查看" }
-    ) {
-        Crossfade(
-            targetState = safeIndex,
-            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 650),
-            label = "miniIllustrationCrossfade"
-        ) { idx ->
-            val frame = readyFrames[idx.coerceIn(0, readyFrames.lastIndex)]
-            IllustrationAsyncImage(
-                frame = frame,
-                tier = IllustrationBitmapLoader.Tier.MINI_CARD,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val s = if (reducedMotion) 1.0f else kenBurnsScale.value
-                        scaleX = s
-                        scaleY = s
-                    }
-            )
-        }
-
-        // 右上角轻量放大提示
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(7.dp)
-                .clip(RoundedCornerShape(99.dp))
-                .background(Color.Black.copy(alpha = 0.44f))
-                .border(0.75.dp, PoetryColors.GoldLight.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.OpenInFull,
-                contentDescription = null,
-                tint = PoetryColors.GoldLight,
-                modifier = Modifier.size(11.dp)
-            )
-            Text(
-                text = "赏画",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = PoetryColors.GoldLight
-            )
-        }
-
-        // 底部轻盈渐变与分镜指示（无任何诗句文字）
-        if (readyFrames.size > 1) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(26.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+        LaunchedEffect(poemId, readyFrames.size, isModalOpen, reducedMotion, manualDragSignal) {
+            if (reducedMotion || isModalOpen) {
+                kenBurnsScale.snapTo(1.0f)
+                return@LaunchedEffect
+            }
+            while (true) {
+                if (pagerState.isScrollInProgress) {
+                    snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+                }
+                kenBurnsScale.snapTo(1.0f)
+                kenBurnsScale.animateTo(
+                    targetValue = 1.06f,
+                    animationSpec = tween(durationMillis = 5000, easing = LinearEasing)
+                )
+                if (canLoop && !pagerState.isScrollInProgress) {
+                    val nextPage = pagerState.currentPage + 1
+                    if (nextPage < pageCount) {
+                        pagerState.animateScrollToPage(
+                            page = nextPage,
+                            animationSpec = tween(durationMillis = 550)
                         )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (readyFrames.size <= 8) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        repeat(readyFrames.size) { idx ->
-                            val selected = idx == safeIndex
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selected) 14.dp else 5.dp)
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(99.dp))
-                                    .background(
-                                        if (selected) PoetryColors.GoldLight
-                                        else Color.White.copy(alpha = 0.45f)
-                                    )
-                            )
-                        }
+                    } else {
+                        pagerState.scrollToPage(initialPage)
                     }
+                }
+            }
+        }
+
+        val interactionSource = remember { MutableInteractionSource() }
+
+        Box(
+            modifier = modifier
+                .width(cardWidth)
+                .height(cardHeight)
+                .clip(RoundedCornerShape(18.dp))
+                .background(PoetryColors.SeaDeep)
+                .border(1.5.dp, PoetryColors.XuanFrame.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                .pressFeedback(interactionSource)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button
+                ) { onOpenModal(safeIndex) }
+                .semantics { contentDescription = "诗意绘本小窗，左右滑动切图，点击放大查看" }
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = canLoop,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxSize()
+            ) { virtualPage ->
+                val frameIdx = if (canLoop) {
+                    ((virtualPage % readyFrames.size) + readyFrames.size) % readyFrames.size
                 } else {
-                    Text(
-                        text = "${safeIndex + 1} / ${readyFrames.size}",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = PoetryColors.GoldLight
-                    )
+                    0
+                }
+                val frame = readyFrames[frameIdx]
+                val isSettledCurrent = virtualPage == pagerState.currentPage && !pagerState.isScrollInProgress
+                IllustrationAsyncImage(
+                    frame = frame,
+                    tier = IllustrationBitmapLoader.Tier.MINI_CARD,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val s = if (!reducedMotion && isSettledCurrent) kenBurnsScale.value else 1.0f
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
+            }
+
+            // 右上角轻量放大提示
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(7.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color.Black.copy(alpha = 0.44f))
+                    .border(0.75.dp, PoetryColors.GoldLight.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = null,
+                    tint = PoetryColors.GoldLight,
+                    modifier = Modifier.size(11.dp)
+                )
+                Text(
+                    text = "赏画",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = PoetryColors.GoldLight
+                )
+            }
+
+            // 底部轻盈渐变与分镜指示（无任何诗句文字）
+            if (readyFrames.size > 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (readyFrames.size <= 8) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            repeat(readyFrames.size) { idx ->
+                                val selected = idx == safeIndex
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (selected) 14.dp else 5.dp)
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(
+                                            if (selected) PoetryColors.GoldLight
+                                            else Color.White.copy(alpha = 0.45f)
+                                        )
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "${safeIndex + 1} / ${readyFrames.size}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = PoetryColors.GoldLight
+                        )
+                    }
                 }
             }
         }
