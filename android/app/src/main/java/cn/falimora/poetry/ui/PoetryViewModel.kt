@@ -67,6 +67,7 @@ data class ReciteSessionState(
     val poemId: String? = null,
     val assistMode: AssistMode = AssistMode.BLIND,
     val revealedChars: Set<Pair<Int, Int>> = emptySet(),
+    val everRevealedChars: Set<Pair<Int, Int>> = emptySet(),
     val sessionWeakLines: Set<Int> = emptySet(),
     val enteredAtMs: Long = 0L,
     val submitting: Boolean = false,
@@ -78,12 +79,27 @@ data class ReciteSessionState(
     val isAuthorVisible: Boolean
         get() = assistMode != AssistMode.BLIND || isAuthorRevealedInBlind
 
-    val peekCount: Int get() = revealedChars.size + if (didRevealAuthor) 1 else 0
+    val peekCount: Int get() = (revealedChars + everRevealedChars).size + if (didRevealAuthor) 1 else 0
 
-    fun changeAssistMode(mode: AssistMode) = copy(
-        assistMode = mode,
-        isAuthorRevealedInBlind = if (mode == AssistMode.BLIND) false else isAuthorRevealedInBlind
-    )
+    fun changeAssistMode(mode: AssistMode) = if (mode == AssistMode.BLIND) {
+        copy(
+            assistMode = mode,
+            everRevealedChars = everRevealedChars + revealedChars,
+            revealedChars = emptySet(),
+            isAuthorRevealedInBlind = false
+        )
+    } else {
+        copy(assistMode = mode)
+    }
+
+    fun toggleRevealChar(lineIdx: Int, charIdx: Int): ReciteSessionState {
+        val key = lineIdx to charIdx
+        val next = if (key in revealedChars) revealedChars - key else revealedChars + key
+        return copy(
+            revealedChars = next,
+            everRevealedChars = if (key in revealedChars) everRevealedChars else everRevealedChars + key
+        )
+    }
 
     fun revealAuthor() = if (assistMode == AssistMode.BLIND) {
         copy(isAuthorRevealedInBlind = true, didRevealAuthor = true)
@@ -604,7 +620,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 切换辅助模式时不清空 revealedChars，确保偷看门控防绕过 */
+    /** 切换至全遮住(BLIND)时收起已翻开的字，同时保留 everRevealedChars 以防绕过偷看门控 */
     fun setAssistMode(mode: AssistMode) {
         _reciteSession.update { it.changeAssistMode(mode) }
     }
@@ -616,10 +632,7 @@ class PoetryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleRevealChar(lineIdx: Int, charIdx: Int) {
-        val curr = _reciteSession.value.revealedChars
-        val key = lineIdx to charIdx
-        val next = if (key in curr) curr - key else curr + key
-        _reciteSession.value = _reciteSession.value.copy(revealedChars = next)
+        _reciteSession.update { it.toggleRevealChar(lineIdx, charIdx) }
     }
 
     fun toggleSessionWeakLine(lineIdx: Int) {

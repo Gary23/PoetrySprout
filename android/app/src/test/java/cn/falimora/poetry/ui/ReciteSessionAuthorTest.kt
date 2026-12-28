@@ -36,7 +36,29 @@ class ReciteSessionAuthorTest {
         assertTrue(revealed.isAuthorVisible)
         val masked = revealed.changeAssistMode(AssistMode.FULL).changeAssistMode(AssistMode.BLIND)
         assertFalse(masked.isAuthorVisible)
+        assertTrue(masked.revealedChars.isEmpty())
         assertEquals(2, masked.peekCount)
         assertEquals(2, masked.revealAuthor().peekCount)
+    }
+
+    @Test
+    fun switchingToBlindHidesRevealedCharsFromAnyModeWhileKeepingPeekCount() {
+        for (startMode in listOf(AssistMode.FIRST_CHAR, AssistMode.CLOZE, AssistMode.BLIND)) {
+            val revealed = ReciteSessionState(poemId = "p1", assistMode = startMode)
+                .toggleRevealChar(0, 1)
+                .toggleRevealChar(1, 2)
+            assertEquals(setOf(0 to 1, 1 to 2), revealed.revealedChars)
+            assertEquals(2, revealed.peekCount)
+
+            val blinded = revealed.changeAssistMode(AssistMode.BLIND)
+            assertEquals(AssistMode.BLIND, blinded.assistMode)
+            assertTrue("mode $startMode -> BLIND should clear revealedChars", blinded.revealedChars.isEmpty())
+            assertEquals(2, blinded.peekCount)
+
+            // Re-revealing the same char does not double-count peekCount
+            val reRevealed = blinded.toggleRevealChar(0, 1)
+            assertEquals(setOf(0 to 1), reRevealed.revealedChars)
+            assertEquals(2, reRevealed.peekCount)
+        }
     }
 }
