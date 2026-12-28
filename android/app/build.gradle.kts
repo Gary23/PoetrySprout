@@ -15,7 +15,7 @@ val localProps = Properties().apply {
 val defaultServerUrl: String = (
     providers.gradleProperty("POETRY_DEFAULT_SERVER_URL").orNull
         ?: localProps.getProperty("poetry.defaultServerUrl")
-        ?: "http://47.105.114.38/poetry"
+        ?: "https://falimora.cn/poetry"
     ).trim().trimEnd('/')
 
 val keystorePropsFile = rootProject.file("keystore.properties")

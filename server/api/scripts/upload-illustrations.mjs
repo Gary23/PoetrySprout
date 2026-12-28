@@ -229,7 +229,7 @@ async function main() {
     process.exit(1);
   }
 
-  const serverUrl = (process.env.POETRY_SERVER_URL || 'http://47.105.114.38/poetry').replace(/\/+$/, '');
+  const serverUrl = (process.env.POETRY_SERVER_URL || 'https://falimora.cn/poetry').replace(/\/+$/, '');
   const adminToken = String(process.env.ILLUSTRATION_ADMIN_TOKEN || '').trim();
   if (!opts.dryRun && !adminToken) {
     console.error('缺少环境变量 ILLUSTRATION_ADMIN_TOKEN（若仅需本地预检可加 --dry-run）');
