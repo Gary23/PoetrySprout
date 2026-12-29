@@ -25,3 +25,7 @@ android/keystore.properties
 *.jks
 *.keystore
 captures/
+
+# Local AI tool configs & generated illustrations
+.qoder/settings.local.json
+illustrations-no-text/
