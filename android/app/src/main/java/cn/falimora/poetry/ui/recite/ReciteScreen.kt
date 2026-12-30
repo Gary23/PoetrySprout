@@ -131,6 +131,7 @@ fun ReciteScreen(
     var showRankDialog by remember(poem.id) { mutableStateOf(false) }
     var showForgotModal by remember(poem.id) { mutableStateOf(false) }
     var showIllustrationModal by remember(poem.id) { mutableStateOf(false) }
+    var manuallyRevealedIllustration by remember(poem.id, assistMode) { mutableStateOf(false) }
     var modalInitialIndex by remember(poem.id) { mutableIntStateOf(0) }
     var pendingParentConfirm by remember(poem.id) { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
@@ -552,18 +553,27 @@ fun ReciteScreen(
                         val maxCardHeight = (rightColHeight * 0.31f).coerceIn(120.dp, 210.dp)
                         val cardWidth = minOf(rightColWidth, maxCardHeight * 16f / 9f)
                         val cardHeight = cardWidth * 9f / 16f
-                        PoemIllustrationMiniCard(
-                            poemId = poem.id,
-                            readyFrames = illustrations,
-                            cardWidth = cardWidth,
-                            cardHeight = cardHeight,
-                            isModalOpen = showIllustrationModal,
-                            onOpenModal = { idx ->
-                                modalInitialIndex = idx
-                                showIllustrationModal = true
-                            },
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        )
+                        if (shouldShowIllustrationPreview(assistMode, manuallyRevealedIllustration)) {
+                            PoemIllustrationMiniCard(
+                                poemId = poem.id,
+                                readyFrames = illustrations,
+                                cardWidth = cardWidth,
+                                cardHeight = cardHeight,
+                                isModalOpen = showIllustrationModal,
+                                onOpenModal = { idx ->
+                                    modalInitialIndex = idx
+                                    showIllustrationModal = true
+                                },
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            )
+                        } else {
+                            PoemIllustrationHiddenCard(
+                                cardWidth = cardWidth,
+                                cardHeight = cardHeight,
+                                onReveal = { manuallyRevealedIllustration = true },
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            )
+                        }
                     }
                     // 成长印记卡（可点击查看图鉴说明）
                 val rankInteraction = remember { MutableInteractionSource() }

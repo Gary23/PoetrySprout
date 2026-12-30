@@ -98,6 +98,80 @@ internal fun shouldShowIllustrationCaption(
     completionState: ReciteCompletionState?
 ): Boolean = assistMode == AssistMode.FULL || completionState != null
 
+/**
+ * 仅在「看着读（FULL）」或用户主动点击查看（manuallyRevealed == true）时展示背诵页右侧配图；
+ * 看首字 / 挖空练 / 遮住背默认隐藏配图，避免配图成为背诵提示。
+ */
+internal fun shouldShowIllustrationPreview(
+    assistMode: AssistMode,
+    manuallyRevealed: Boolean
+): Boolean = assistMode == AssistMode.FULL || manuallyRevealed
+
+/**
+ * 非「看着读」模式下未主动点击时的配图遮罩占位卡，保持与绘本小窗一致的 16:9 尺寸避免布局跳动。
+ */
+@Composable
+fun PoemIllustrationHiddenCard(
+    cardWidth: Dp,
+    cardHeight: Dp,
+    onReveal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .width(cardWidth)
+            .height(cardHeight)
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(PoetryColors.ScrollPanelTop, PoetryColors.ScrollPanelBottom)
+                )
+            )
+            .border(1.5.dp, PoetryColors.ScrollPanelBorder, RoundedCornerShape(18.dp))
+            .pressFeedback(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onReveal
+            )
+            .semantics { contentDescription = "背诵模式下古诗配图已隐藏，点击查看配图" },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp)
+        ) {
+            Text(
+                text = "🖼️",
+                fontSize = 20.sp
+            )
+            Text(
+                text = "配图已遮罩 · 专注背诵",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = PoetryColors.GoldLight
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(0.75.dp, PoetryColors.GoldLight.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "点击查看配图",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = PoetryColors.GoldLight
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun IllustrationAsyncImage(
     frame: ResolvedIllustrationFrame,
